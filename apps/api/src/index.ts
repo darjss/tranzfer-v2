@@ -2,7 +2,7 @@ import { Api, plans } from "@tranzfer/contracts";
 import type { PaidPlanId } from "@tranzfer/contracts";
 import { Database } from "@tranzfer/db";
 import { Random, RuntimeContext } from "alchemy";
-import * as Cloudflare from "alchemy/Cloudflare";
+import * as Cloudflare from "@alchemy.run/cloudflare";
 import { retain } from "alchemy/RemovalPolicy";
 import { sql } from "drizzle-orm";
 import * as Config from "effect/Config";
