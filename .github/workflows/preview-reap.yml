@@ -39,10 +39,15 @@ jobs:
           POLAR_SANDBOX_ACCESS_TOKEN: ${{ secrets.POLAR_SANDBOX_ACCESS_TOKEN }}
         run: |
           set -euo pipefail
-          stages=$(cd infra && node ./node_modules/alchemy/bin/cli.js state list --no-input tranzfer | grep -oE '^tranzfer/pr-[0-9]+/' | cut -d/ -f2)
+          stages=$(cd infra && node ./node_modules/alchemy/bin/cli.js state list --no-input tranzfer | { grep -oE '^tranzfer/pr-[0-9]+/' || true; } | cut -d/ -f2)
           failed=0
           for stage in $stages; do
-            state=$(gh pr view "${stage#pr-}" --json state -q .state)
+            # One stage whose PR can't be read must not stop the others.
+            state=$(gh pr view "${stage#pr-}" --json state -q .state) || {
+              echo "::warning::$stage: no readable PR ${stage#pr-}"
+              failed=1
+              continue
+            }
             if [ "$state" = OPEN ]; then
               continue
             fi
