@@ -65,7 +65,7 @@ export class Database extends Context.Service<
 
 type DatabaseError = EffectDrizzleQueryError | SqlError;
 
-const isDatabaseError = <E>(error: E): error is Extract<E, DatabaseError> =>
+const isDatabaseError = (error: unknown): error is DatabaseError =>
   error instanceof EffectDrizzleQueryError || error instanceof SqlError;
 
 /**
@@ -82,6 +82,11 @@ export const databaseFault = (error: DatabaseError) =>
     query: error instanceof EffectDrizzleQueryError ? error.query : undefined,
   }).pipe(Effect.andThen(Effect.die(new DatabaseFault())));
 
-/** Database failures are infrastructure faults, never outcomes a caller can act on. */
-export const dieOnDatabaseError = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+/**
+ * Database failures are infrastructure faults, never outcomes a caller can act on.
+ * The parameter names DatabaseError so the remaining error is
+ * `Exclude<E, DatabaseError>`, which still reduces while E is a caller's type
+ * parameter, as in `Deliveries.place`.
+ */
+export const dieOnDatabaseError = <A, E, R>(effect: Effect.Effect<A, E | DatabaseError, R>) =>
   Effect.catchIf(effect, isDatabaseError, (error) => databaseFault(error), Effect.fail);

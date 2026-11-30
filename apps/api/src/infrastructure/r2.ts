@@ -2,7 +2,7 @@ import type { UploadRequest } from "@tranzfer/contracts";
 import { Credentials, Endpoint, Presign, Region } from "@distilled.cloud/aws";
 import * as S3 from "@distilled.cloud/aws/s3";
 import { RuntimeContext } from "alchemy";
-import * as Cloudflare from "alchemy/Cloudflare";
+import * as Cloudflare from "@alchemy.run/cloudflare";
 import * as Arr from "effect/Array";
 import * as Clock from "effect/Clock";
 import * as Duration from "effect/Duration";

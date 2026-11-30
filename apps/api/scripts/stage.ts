@@ -6,10 +6,11 @@ import { Database } from "@tranzfer/db";
 import * as Alchemy from "alchemy";
 import { makeCaptureContext, makeResolveContext } from "alchemy/ActionRuntimeContext";
 import * as Alchemist from "alchemy/Alchemist";
-import * as Cloudflare from "alchemy/Cloudflare";
+import { AuthProvidersLive } from "alchemy/Auth";
+import * as Cloudflare from "@alchemy.run/cloudflare";
 import * as Output from "alchemy/Output";
 import { RuntimeContext } from "alchemy/RuntimeContext";
-import { evalStack } from "alchemy/Stack";
+import { evalStack } from "alchemy/EvalStack";
 import { State } from "alchemy/State";
 import * as Flag from "effect/cli/Flag";
 import * as Effect from "effect/Effect";
@@ -65,9 +66,10 @@ const appDatabase = (stage: string) =>
 
 // evalStack runs the effect with the stack's own services: the Cloudflare
 // state store and credentials. Its type still asks for an outer State, which
-// the stack's shadows, so that one only dies.
+// the stack's shadows, so that one only dies. The credential registry starts
+// empty; the Cloudflare providers register themselves into it.
 export const onStage = <A, E>(stage: string, effect: Effect.Effect<A, E, Database>) =>
   evalStack(admin, () => effect.pipe(Effect.provide(appDatabase(stage))), { stage }).pipe(
-    Effect.provide(Alchemist.layer()),
+    Effect.provide(Layer.mergeAll(AuthProvidersLive, Alchemist.layer())),
     Effect.provideService(State, Effect.die(new Error("Expected the stack's own state store"))),
   );
