@@ -11,9 +11,10 @@ import { message, space } from "./emails";
 import { Mail } from "./infrastructure/email";
 import { RateLimiter } from "./rate-limiter";
 
-// Opening emails per sweep. At one sweep a minute a list of a few hundred
-// goes out within the hour and stays inside the account's daily sending quota.
-const OPENINGS_PER_SWEEP = 20;
+// Opening emails per sweep. At one production sweep every 5 minutes, 20 a
+// minute, a list of a few hundred goes out within the hour and stays inside
+// the account's daily sending quota.
+const OPENINGS_PER_SWEEP = 100;
 
 const onTheList = (plan: PaidPlanId, appUrl: string) =>
   message(`You're on the list for ${plans[plan].name}`, [

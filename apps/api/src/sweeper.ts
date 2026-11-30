@@ -9,7 +9,7 @@ import { Interest } from "./interest";
 import { purgeEnded } from "./purge";
 import { Transfers } from "./transfers";
 
-// One step's failure must not cancel the others; the next minute retries it.
+// One step's failure must not cancel the others; the next run retries it.
 // Interruption (isolate shutdown) still propagates. The cause can carry SQL
 // parameters, so only the step and the error's name are logged.
 const isolated = <R>(step: string, effect: Effect.Effect<number, never, R>) =>
