@@ -79,13 +79,14 @@ Diagnostics in component tests (`captureArtifact` from `@solidjs/diagnostics`):
 
 ## Alchemy
 
-Read `apps/api/node_modules/alchemy/src` (`lib` is the compiled copy that runs). Key files, all under `src`:
+Core is `apps/api/node_modules/alchemy/src`; providers ship as their own packages, `@alchemy.run/cloudflare` and `@alchemy.run/axiom`, each with `src` (`lib` is the compiled copy that runs). Key files:
 
-- D1: `Cloudflare/D1/{Database,QueryDatabase,QueryDatabaseLocal,QueryDatabaseHttpClient,ApplyMigrations}.ts`.
-- Workers: `Cloudflare/Workers/{Worker,WorkerBridge,RuntimeBindings,RateLimit,WorkerName}.ts`. Vite builds: `Cloudflare/Website/Vite.ts`, `Cloudflare/Workers/{ViteChild,ViteBuildChildRunner}.ts`, `Cloudflare/Workers/Sources/Vite.ts`.
-- Other resources: `Cloudflare/R2/`, `Cloudflare/Email/`, `Cloudflare/StateStore/`, `Axiom/{Dataset,Telemetry,ApiToken}.ts`.
-- Core: `Stack.ts` (`evalStack`), `Stage.ts`, `RuntimeContext.ts`, `Auth/` and `Cloudflare/Auth/` (profiles and credentials), `Cli/commands/`.
+- D1: `@alchemy.run/cloudflare/src/D1/{Database,QueryDatabase,QueryDatabaseLocal,QueryDatabaseHttpClient,ApplyMigrations}.ts`.
+- Workers: `@alchemy.run/cloudflare/src/Workers/{Worker,WorkerBridge,RuntimeBindings,RateLimit,WorkerName,CronEventSource}.ts`. Vite builds: `Website/Vite.ts`, `Workers/{ViteChild,ViteBuildChildRunner}.ts`, `Workers/Sources/Vite.ts`.
+- Other resources: `R2/`, `Email/`, `StateStore/` in the Cloudflare package; `@alchemy.run/axiom/src`.
+- Core: `EvalStack.ts` (`evalStack`), `Stack.ts`, `Stage.ts`, `RuntimeContext.ts`, `Auth/` (profiles, credentials, `AuthProvidersLive`), `Cli/commands/`.
 - `@alchemy.run/better-auth` source is in `apps/api/node_modules/@alchemy.run/better-auth/src`.
+- The Cloudflare state store is one Worker per account, `alchemy-state-store`, shared with other projects. Whichever project deploys a newer Alchemy upgrades it, and an older CLI then fails every plan with `StateStoreError ... HTTP 409` while it tries to downgrade the store. Store v8 needs beta.85 or later (`StateStore/Api.ts`, `STATE_STORE_VERSION`).
 
 Credentials. A profile is a file per provider in `~/.alchemy/profiles/<profile>/<provider>.json`, chosen with `--profile` or `ALCHEMY_PROFILE` (default `default`), so every worktree on this box shares it. Providers fall back to environment variables: `CLOUDFLARE_API_TOKEN` with `CLOUDFLARE_ACCOUNT_ID`, and `AXIOM_TOKEN` with `AXIOM_ORG_ID`. CI uses those. Providers resolve credentials when the stack builds, so a provider in `providers` that has none fails every plan. That is why `infra/alchemy.run.ts` adds Axiom only for `production` and `staging`.
 

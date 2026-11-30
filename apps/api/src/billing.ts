@@ -287,11 +287,13 @@ export class Billing extends Context.Service<
             const ids = yield* products;
             const created = yield* viaPolar(
               Polar.checkoutsCreate({
-                customer_email: user.email,
-                external_customer_id: user.id,
-                products: [ids[plan]],
-                return_url: `${options.appUrl}/`,
-                success_url: `${options.appUrl}/deliveries?checkout=success`,
+                body: {
+                  customer_email: user.email,
+                  external_customer_id: user.id,
+                  products: [ids[plan]],
+                  return_url: `${options.appUrl}/`,
+                  success_url: `${options.appUrl}/deliveries?checkout=success`,
+                },
               }),
             );
             return { url: created.url };

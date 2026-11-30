@@ -2,7 +2,7 @@ import { Api, plans } from "@tranzfer/contracts";
 import type { PaidPlanId } from "@tranzfer/contracts";
 import { Database } from "@tranzfer/db";
 import { Random, RuntimeContext } from "alchemy";
-import * as Cloudflare from "alchemy/Cloudflare";
+import * as Cloudflare from "@alchemy.run/cloudflare";
 import { retain } from "alchemy/RemovalPolicy";
 import { sql } from "drizzle-orm";
 import * as Config from "effect/Config";
@@ -191,7 +191,14 @@ export default ApiWorker.make(
           : yield* handler;
       });
 
-    yield* Cloudflare.Workers.cron("* * * * *", () => perInvocation(sweep));
+    // Nearly every cron run lands on a cold isolate, so a run costs ~140 ms
+    // of CPU with startup, and a minute schedule on every stage cost more
+    // than the plan's monthly CPU allowance. Production sweeps every 5
+    // minutes; staging and the pr-<n> previews have no users to wait on a
+    // sweep and run hourly.
+    yield* Cloudflare.Workers.cron(stage === "staging" ? "0 * * * *" : "*/5 * * * *", () =>
+      perInvocation(sweep),
+    );
 
     const health = Effect.gen(function* health() {
       const { db } = yield* Database;

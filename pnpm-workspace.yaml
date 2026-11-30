@@ -21,11 +21,11 @@ catalog:
   solid-js: 2.0.0-rc.13
   "@solidjs/web": 2.0.0-rc.13
   "@solidjs/diagnostics": 2.0.0-rc.13
-  effect: 4.0.4
-  "@effect/platform-node": 4.0.4
-  "@effect/vitest": 4.0.4
-  "@effect/sql-d1": 4.0.4
-  "@effect/sql-sqlite-do": 4.0.4
+  effect: 4.1.7
+  "@effect/platform-node": 4.1.7
+  "@effect/vitest": 4.1.7
+  "@effect/sql-d1": 4.1.7
+  "@effect/sql-sqlite-do": 4.1.7
   # vite-plus 1.0.0 bundles vitest 5.0.1. A second copy splits the test runner.
   vitest: 5.0.1
   typescript: 7.0.2
