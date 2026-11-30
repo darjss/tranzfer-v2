@@ -57,7 +57,7 @@ vp run --filter @tranzfer/api interest:notify -- --plan pro --dry-run
 vp run --filter @tranzfer/api interest:notify -- --plan pro
 ```
 
-Repeat for `starter` and `studio`. Like the code commands, it finds the stage's D1 through Alchemy state with your Alchemy profile's credentials, and `--stage` defaults to `production`. It prints how many on the list haven't had the email and how many it queued. It sends nothing itself: the API Worker's minute sweep sends 20 queued emails a minute and marks each `notified_at`. A send that fails is unqueued, so running the command again retries only those.
+Repeat for `starter` and `studio`. Like the code commands, it finds the stage's D1 through Alchemy state with your Alchemy profile's credentials, and `--stage` defaults to `production`. It prints how many on the list haven't had the email and how many it queued. It sends nothing itself: the API Worker's sweep sends 100 queued emails a run and marks each `notified_at`. Production sweeps every 5 minutes, staging and previews hourly. A send that fails is unqueued, so running the command again retries only those.
 
 ## Access codes
 

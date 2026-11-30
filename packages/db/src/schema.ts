@@ -193,6 +193,8 @@ export const delivery = sqliteTable(
   (table) => [
     index("delivery_senderId_createdAt_idx").on(table.senderId, table.createdAt),
     index("delivery_requestId_idx").on(table.requestId),
+    // The sweeper's lookups by status: abandoned open deliveries and markReady.
+    index("delivery_status_createdAt_idx").on(table.status, table.createdAt),
   ],
 );
 
@@ -217,6 +219,8 @@ export const transfer = sqliteTable(
   (table) => [
     index("transfer_deliveryId_idx").on(table.deliveryId),
     uniqueIndex("transfer_deliveryId_path_unique").on(table.deliveryId, table.path),
+    // recoverFinalizing; without it every sweep scanned the whole table.
+    index("transfer_state_updatedAt_idx").on(table.state, table.updatedAt),
   ],
 );
 

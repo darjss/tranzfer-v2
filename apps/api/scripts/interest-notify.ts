@@ -1,5 +1,5 @@
 // Queues the "plan is open" email for everyone on a plan's interest list who
-// hasn't had it, in a stage's D1 (see ./stage). The API Worker's minute sweep
+// hasn't had it, in a stage's D1 (see ./stage). The API Worker's sweep
 // sends the queue and sets notified_at. docs/PRODUCT.md "When paid plans
 // open" has the command.
 import * as NodeRuntime from "@effect/platform-node/NodeRuntime";
@@ -26,7 +26,7 @@ const notify = Command.make(
     yield* Console.log(
       dryRun
         ? "Dry run: nothing queued."
-        : `Queued ${queued}. The API sends 20 a minute; run this again to retry any that fail.`,
+        : `Queued ${queued}. Production sends 100 every 5 minutes, staging 100 an hour; run this again to retry any that fail.`,
     );
   }),
 ).pipe(Command.withDescription("Queue the email that tells a plan's interest list it opened"));
