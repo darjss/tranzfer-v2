@@ -7,18 +7,23 @@ import * as Queue from "effect/Queue";
 import { JobState } from "../shared/transfers";
 
 interface Running {
+  aside: JobState | undefined;
   /** Confirmed by this process, for the speed and to tell progress from none. */
   confirmed: number;
   inFlight: number;
   samples: { at: number; confirmed: number }[];
+  /** Confirmed too, but copied, so it says nothing about the speed. */
+  skipped: number;
   speed: number;
   state: JobState;
 }
 
 const starting = (): Running => ({
+  aside: undefined,
   confirmed: 0,
   inFlight: 0,
   samples: [],
+  skipped: 0,
   speed: 0,
   state: JobState.cases.Moving.make({ bytesPerSecond: 0, inFlight: 0 }),
 });
@@ -43,7 +48,10 @@ const make = Effect.gen(function* makeLive() {
       job.speed = confirmedSpeed(job.samples, job.confirmed);
       changed();
     },
-    confirmedSoFar: (key: number) => jobs.get(key)?.confirmed ?? 0,
+    confirmedSoFar: (key: number) => {
+      const job = jobs.get(key);
+      return job === undefined ? 0 : job.confirmed + job.skipped;
+    },
     forget: (key: number) => {
       jobs.delete(key);
       changed();
@@ -68,11 +76,28 @@ const make = Effect.gen(function* makeLive() {
       }
       changed();
     },
+    /** What it does while no bytes are on their way, until that ends (undefined). */
+    showAside: (key: number, aside: JobState | undefined) => {
+      const job = of(key);
+      job.aside = aside;
+      if (aside !== undefined && !JobState.guards.Moving(job.state)) {
+        job.state = starting().state;
+      }
+      changed();
+    },
+    /** Bytes that are where they go without crossing this connection. */
+    skipped: (key: number, bytes: number) => {
+      of(key).skipped += bytes;
+      changed();
+    },
     state: (key: number): JobState => {
       const job = jobs.get(key) ?? starting();
-      return JobState.guards.Moving(job.state)
+      if (!JobState.guards.Moving(job.state)) {
+        return job.state;
+      }
+      return job.inFlight > 0 || job.aside === undefined
         ? JobState.cases.Moving.make({ bytesPerSecond: job.speed, inFlight: job.inFlight })
-        : job.state;
+        : job.aside;
     },
   };
 });

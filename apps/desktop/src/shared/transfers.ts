@@ -50,6 +50,10 @@ export const JobState = Schema.TaggedUnion({
   Cancelling: {},
   /** Proving the file here and the one in storage hold the same bytes. */
   Checking: {},
+  /** Hashing a file that looks already uploaded, or already on this computer. */
+  Comparing: { checked: Schema.Finite, size: Schema.Finite },
+  /** Storage, or this computer, copies a file it already has. */
+  Copying: {},
   Done: {},
   /** Every byte is where it goes; the server hasn't answered to that yet. */
   Finishing: {},
@@ -71,6 +75,13 @@ export const Way = Schema.Struct({
 });
 export type Way = typeof Way.Type;
 
+/** How many files a version has that the one before it didn't, and the other way around. */
+export const Changes = Schema.Struct({
+  added: Schema.Int,
+  changed: Schema.Int,
+  removed: Schema.Int,
+});
+
 /** One delivery on its way, summed up. Its files never cross a process boundary. */
 export const Job = Schema.Struct({
   /**
@@ -79,6 +90,8 @@ export const Job = Schema.Struct({
    */
   arrival: Schema.NullOr(Schema.Finite),
   bytes: Schema.Finite,
+  /** Null for a first version, and when the server couldn't say. */
+  changes: Schema.NullOr(Changes),
   confirmed: Schema.Finite,
   fileCount: Schema.Int,
   filesDone: Schema.Int,
@@ -92,8 +105,12 @@ export const Job = Schema.Struct({
   neededBy: Schema.NullOr(Schema.Int),
   /** Who it is for, or the one it is from. Empty for a link alone. */
   people: Schema.Array(Schema.String),
+  /** Of `confirmed`, what was copied and so never crossed this connection. */
+  skipped: Schema.Finite,
   state: JobState,
   title: Schema.String,
+  /** Of a download. An upload is always 1 here. */
+  version: Schema.Int,
   /** Only for one that won't be done in time. */
   ways: Schema.Array(Way),
 });
@@ -113,6 +130,7 @@ export const Arrival = Schema.Struct({
   /** It has a job here, which is its row. */
   taken: Schema.Boolean,
   title: Schema.String,
+  version: Schema.Int,
 });
 export type Arrival = typeof Arrival.Type;
 

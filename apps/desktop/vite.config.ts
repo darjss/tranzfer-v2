@@ -29,7 +29,12 @@ export default defineConfig({
       format: "esm",
       outDir: "dist/main",
     },
-    { ...node, entry: ["src/engine/index.ts"], format: "esm", outDir: "dist/engine" },
+    {
+      ...node,
+      entry: ["src/engine/index.ts", "src/engine/hash-worker.ts"],
+      format: "esm",
+      outDir: "dist/engine",
+    },
     { ...node, entry: ["src/preload/index.ts"], format: "cjs", outDir: "dist/preload" },
   ],
   plugins: [solid({ extensions: [".jsx", ".tsx"] })],

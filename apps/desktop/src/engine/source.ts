@@ -36,7 +36,7 @@ const readFully = async (handle: FileHandle, start: number, end: number) => {
 };
 
 /** An open file as upload-core reads one. */
-export const sourceOf = (handle: FileHandle, size: number): FileSource => ({
+const sourceOf = (handle: FileHandle, size: number): FileSource => ({
   size,
   slice: (start, end) => ({ arrayBuffer: async () => await readFully(handle, start, end) }),
 });
@@ -71,6 +71,7 @@ export const openSource = Effect.fn("Source.open")(
     });
     return {
       file: sourceOf(handle, size),
+      handle,
       modifiedAt,
       stamp,
       untouched: async () => (await look(handle)).stamp === stamp,

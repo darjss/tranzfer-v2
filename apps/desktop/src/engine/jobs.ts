@@ -304,6 +304,7 @@ const make = Effect.gen(function* makeJobs() {
     return {
       ...totals,
       arrival,
+      changes: job.changes,
       folder: job.folder === null ? null : nameOf(job.folder),
       key: job.key,
       kind: job.kind,
@@ -312,6 +313,7 @@ const make = Effect.gen(function* makeJobs() {
       people: job.sender === null ? job.people.map(({ name }) => name) : [job.sender],
       state: stateOf(job),
       title: job.title,
+      version: job.version,
       ways:
         arrival !== null && job.needed_by !== null && arrival > job.needed_by
           ? waysFor(queued, queue, work, arrival)
@@ -341,7 +343,17 @@ const make = Effect.gen(function* makeJobs() {
     );
     const waiting = Option.map(yield* inbox.latest, (deliveries) =>
       deliveries.map(
-        ({ expiresAt, fileCount, filesSaved, id, senderName, status: at, title, totalBytes }) => ({
+        ({
+          expiresAt,
+          fileCount,
+          filesSaved,
+          id,
+          senderName,
+          status: at,
+          title,
+          totalBytes,
+          version,
+        }) => ({
           bytes: totalBytes,
           expiresAt: expiresAt === null ? null : expiresAt.getTime(),
           fileCount,
@@ -351,6 +363,7 @@ const make = Effect.gen(function* makeJobs() {
           sender: senderName,
           taken: taken.has(id),
           title,
+          version,
         }),
       ),
     );

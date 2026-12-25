@@ -6,7 +6,15 @@ import { JobState } from "../shared/transfers";
 import type { Job, JobAction } from "../shared/transfers";
 import { Button } from "./Button";
 import { NeededBy } from "./NeededBy";
-import { isFinal, neededWords, peopleWords, stateWords, wayWords } from "./words";
+import {
+  isFinal,
+  neededWords,
+  peopleWords,
+  skippedWords,
+  stateWords,
+  versionWords,
+  wayWords,
+} from "./words";
 
 const share = (part: number, whole: number) =>
   `${whole === 0 ? 0 : Math.min((part / whole) * 100, 100)}%`;
@@ -129,6 +137,13 @@ const Row = (props: { job: Job; send: (intent: Intent) => void }) => {
       >
         {stateWords(props.job)}
       </p>
+      <For
+        each={[skippedWords(props.job), versionWords(props.job)].filter(
+          (words) => words !== undefined,
+        )}
+      >
+        {(words) => <p class={css({ color: "mut", fontSize: "13", mt: "1" })}>{words}</p>}
+      </For>
       <Deadline job={props.job} send={props.send} />
       <Show when={timing()}>
         <div class={css({ mt: "3" })}>
@@ -172,7 +187,7 @@ const Row = (props: { job: Job; send: (intent: Intent) => void }) => {
         }
       >
         <div class={css({ display: "flex", flexWrap: "wrap", gap: "2", mt: "3" })}>
-          <Show when={is("Checking", "Finishing", "Moving", "Waiting")}>
+          <Show when={is("Checking", "Comparing", "Copying", "Finishing", "Moving", "Waiting")}>
             <Button
               aria-label={`Pause ${props.job.title}`}
               look="small"
