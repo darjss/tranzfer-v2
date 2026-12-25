@@ -21,6 +21,8 @@ export const plans = {
 >;
 
 export const RateLimitName = Schema.Literals([
+  "asksPerIp",
+  "asksPerLink",
   "authRequests",
   "codeRedemptions",
   "deliveriesPerDay",
@@ -43,8 +45,8 @@ export type RateLimitName = typeof RateLimitName.Type;
 
 /**
  * Rate limits, per rolling window. docs/PRODUCT.md is the spec. The auth and
- * interest-list limits count per client IP, link password attempts per client IP and
- * per link, and access code attempts per user, on every plan. File request
+ * interest-list limits count per client IP, link password attempts and requests
+ * for an expired link per client IP and per link, and access code attempts per user, on every plan. File request
  * (portal) limits count per client IP and per request, whoever the owner is.
  * Delivery and invite emails count together per sender on every plan, and
  * invites also have a lower cap of their own, except
@@ -55,6 +57,8 @@ export type RateLimitName = typeof RateLimitName.Type;
  * second windows, the only periods it offers.
  */
 export const rateLimits = {
+  asksPerIp: { limit: 10, windowSeconds: 60 },
+  asksPerLink: { limit: 5, windowSeconds: 60 },
   authRequests: { limit: 30, windowSeconds: 60 },
   codeRedemptions: { limit: 5, windowSeconds: 60 },
   deliveriesPerDay: { limit: 100, windowSeconds: 24 * 60 * 60 },

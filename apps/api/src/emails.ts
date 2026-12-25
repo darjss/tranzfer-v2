@@ -15,7 +15,22 @@ import type {
   UserId,
 } from "@tranzfer/contracts";
 import { Database, dieOnDatabaseError, schema } from "@tranzfer/db";
-import { and, desc, eq, gt, inArray, lt, sql } from "drizzle-orm";
+import {
+  and,
+  desc,
+  eq,
+  exists,
+  gt,
+  gte,
+  inArray,
+  isNotNull,
+  lt,
+  lte,
+  notExists,
+  or,
+  sql,
+} from "drizzle-orm";
+import type { SQL } from "drizzle-orm";
 import * as Arr from "effect/Array";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
@@ -30,6 +45,11 @@ import { RateLimiter } from "./rate-limiter";
 // A delivery email still queued after this long lost its send to a dead
 // isolate; the sweep marks it failed.
 const LOST_AFTER_MS = 10 * 60 * 1000;
+
+// "It's back" emails per sweep.
+const BACK_PER_SWEEP = 50;
+// How long an address waits for a link that nobody revives.
+const ASK_ADDRESS_DAYS = 30;
 
 const GB = 1000 ** 3;
 export const space = (bytes: number) =>
@@ -73,14 +93,29 @@ const expiryFormat = new Intl.DateTimeFormat("en-GB", {
 // Cuts by code point, so an emoji is never split.
 const clip = (text: string, max: number) => Array.from(text).slice(0, max).join("");
 
+// One paragraph is a labelled link. The rest can hold what people typed: the
+// text keeps it as typed and the HTML escapes it, so ours is the only link.
+const letter = (
+  subject: string,
+  before: readonly string[],
+  [label, url]: readonly [label: string, url: string],
+  after: readonly string[],
+) => {
+  const html = (paragraph: string) => escapeHtml(paragraph).replaceAll("\n", "<br>");
+  return {
+    html: page([...before.map(html), `${label}: ${link(escapeHtml(url))}`, ...after.map(html)]),
+    subject,
+    text: [...before, `${label}: ${url}`, ...after].join("\n\n"),
+  };
+};
+
 type Sender = Pick<Principal, "email" | "name">;
 
 const senderName = (sender: Sender) =>
   clip(sender.name.replaceAll(/\s+/gu, " ").trim(), 60) || sender.email;
 
-// The sender's name, title and note are theirs. The text keeps them as typed,
-// the HTML escapes them, and the download link is the only link. The name is
-// cut to 60 characters in the subject and body, the title to 100 in the subject.
+// The name is cut to 60 characters in the subject and body, the title to 100
+// in the subject.
 const deliveryMessage = (sender: Sender, delivery: Delivery, url: string) => {
   const name = senderName(sender);
   const title = delivery.title.replaceAll(/\s+/gu, " ");
@@ -92,39 +127,67 @@ const deliveryMessage = (sender: Sender, delivery: Delivery, url: string) => {
       : ` The link works until ${expiryFormat.format(delivery.expiresAt)} UTC.`
   }`;
   const note = delivery.note === "" ? [] : [`${name} wrote:\n${delivery.note}`];
-  const before = ["Hi,", `${name} sent you ${title} on Tranzfer.`, ...note, facts];
-  const after = [`You don't need an account. Reply to this email to write to ${name}.`, "Tranzfer"];
-  const html = (paragraph: string) => escapeHtml(paragraph).replaceAll("\n", "<br>");
-  return {
-    html: page([...before.map(html), `Download: ${link(escapeHtml(url))}`, ...after.map(html)]),
-    subject: `${name} sent you ${clip(title, 100)}`,
-    text: [...before, `Download: ${url}`, ...after].join("\n\n"),
-  };
+  return letter(
+    `${name} sent you ${clip(title, 100)}`,
+    ["Hi,", `${name} sent you ${title} on Tranzfer.`, ...note, facts],
+    ["Download", url],
+    [`You don't need an account. Reply to this email to write to ${name}.`, "Tranzfer"],
+  );
 };
 
-// The HTML escapes the sender's name here too. Replies go to support, so
-// answering never tells the sender the address is read.
+// Tells a sender someone wants an expired delivery again. It repeats nothing
+// that person typed, because anyone holding the link could write it; the
+// dashboard shows their words as plain text.
+const askedMessage = (what: string, url: string) =>
+  letter(
+    `Someone asked for ${clip(what, 100)} again`,
+    ["Hi,", `Your link to ${what} has expired, and someone who has it asked for the files again.`],
+    ["See who asked", url],
+    [
+      "You can bring the same link back by picking the files again, or dismiss the request. They aren't told if you dismiss it.",
+      "However many people ask for this delivery, this is the only email we send about it.",
+      "Tranzfer",
+    ],
+  );
+
+// Tells someone who asked that the link works again. The sender didn't write
+// to them, so nothing here gives away the sender's address.
+const backMessage = (name: string, delivery: Delivery, url: string) => {
+  const title = delivery.title.replaceAll(/\s+/gu, " ");
+  return letter(
+    `${clip(title, 100)} is back`,
+    [
+      "Hi,",
+      `You asked ${clip(name.replaceAll(/\s+/gu, " ").trim(), 60) || "the sender"} for ${title} again on Tranzfer. The same link works again${
+        delivery.expiresAt === null ? "" : ` until ${expiryFormat.format(delivery.expiresAt)} UTC`
+      }.`,
+    ],
+    ["Download", url],
+    [
+      "We've deleted your address from the request, so you won't get another email about it.",
+      "Didn't ask for this? Someone typed your address by mistake, and you can ignore this email.",
+      "Tranzfer",
+    ],
+  );
+};
+
+// Replies go to support, so answering never tells the sender the address is
+// read.
 const inviteMessage = (sender: Sender, to: string, appUrl: string) => {
   const name = senderName(sender);
-  const url = `${appUrl}/deliveries`;
-  const before = [
-    "Hi,",
-    `${name} (${sender.email}) wants to connect with you on Tranzfer. If you accept, you each see the other's name and email address.`,
-  ];
-  const after = [
-    `Sign in as ${to} to accept or block them.`,
-    `Don't know ${name}? Ignore this email. They aren't told, and we won't email you about this invite again.`,
-    "Tranzfer",
-  ];
-  return {
-    html: page([
-      ...before.map(escapeHtml),
-      `See the invite: ${link(escapeHtml(url))}`,
-      ...after.map(escapeHtml),
-    ]),
-    subject: `${name} wants to connect on Tranzfer`,
-    text: [...before, `See the invite: ${url}`, ...after].join("\n\n"),
-  };
+  return letter(
+    `${name} wants to connect on Tranzfer`,
+    [
+      "Hi,",
+      `${name} (${sender.email}) wants to connect with you on Tranzfer. If you accept, you each see the other's name and email address.`,
+    ],
+    ["See the invite", `${appUrl}/deliveries`],
+    [
+      `Sign in as ${to} to accept or block them.`,
+      `Don't know ${name}? Ignore this email. They aren't told, and we won't email you about this invite again.`,
+      "Tranzfer",
+    ],
+  );
 };
 
 const welcome = (appUrl: string) =>
@@ -153,7 +216,7 @@ export const sendWelcome = Effect.fn("Emails.welcome")(function* sendWelcome(
   );
 });
 
-/** The emails Tranzfer sends for one user to someone else: delivery links and invites. */
+/** The emails Tranzfer sends about deliveries and invites, all under the same daily caps. */
 export class Emails extends Context.Service<
   Emails,
   {
@@ -183,6 +246,19 @@ export class Emails extends Context.Service<
     readonly chargeInvite: (senderId: UserId) => Effect.Effect<void, RateLimited>;
     /** Emails one invite in the background. A failed send is logged by Mail and dropped. */
     readonly sendInvite: (sender: Sender, to: string) => Effect.Effect<void>;
+    /**
+     * Tells the sender in the background that someone asked for this expired
+     * delivery again: once per delivery, however often it is called. A sender
+     * out of daily emails gets none, and the next ask tries again.
+     */
+    readonly sendAsked: (deliveryId: DeliveryId) => Effect.Effect<void>;
+    /**
+     * Tells the people who left an address that their link is back, each once,
+     * and deletes the addresses that are used or have nothing left to wait
+     * for. A sender out of daily emails keeps theirs for the next sweep.
+     * Returns how many addresses went.
+     */
+    readonly sendBack: Effect.Effect<number>;
     /** Marks delivery emails stuck queued as failed. Returns how many. */
     readonly failLost: Effect.Effect<number>;
   }
@@ -241,7 +317,13 @@ export class Emails extends Context.Service<
 
         // Rows for `needed` new emails, or none when either daily cap lacks
         // room for all of them.
-        const reserve = (senderId: UserId, deliveryId: DeliveryId, needed: number, now: number) =>
+        const reserve = (
+          senderId: UserId,
+          deliveryId: DeliveryId,
+          needed: number,
+          now: number,
+          condition?: SQL,
+        ) =>
           db
             .insert(schema.deliveryEmail)
             .select((qb) =>
@@ -251,7 +333,7 @@ export class Emails extends Context.Service<
                   deliveryId: sql<DeliveryId>`${deliveryId}`.as("delivery_id"),
                 })
                 .from(sql`json_each(${JSON.stringify(Arr.range(1, needed))})`)
-                .where(hasRoom(senderId, needed, now)),
+                .where(and(hasRoom(senderId, needed, now), condition)),
             )
             .returning({
               errorCode: schema.deliveryEmail.errorCode,
@@ -317,6 +399,29 @@ export class Emails extends Context.Service<
             .update(schema.deliveryEmail)
             .set({ errorCode, sentAt: status === "sent" ? new Date(now) : null, status })
             .where(eq(schema.deliveryEmail.id, id));
+
+        // Sends one reserved delivery email and records how it ended.
+        const deliver = (
+          kind: "asked" | "back" | "delivery",
+          row: { readonly deliveryId: DeliveryId; readonly id: number },
+          content: Parameters<Mail["Service"]["send"]>[0],
+        ) =>
+          mail.send(content).pipe(
+            Effect.annotateSpans({ "delivery.id": row.deliveryId, "mail.kind": kind }),
+            Effect.map((result) =>
+              result === "sent"
+                ? ({ code: null, status: "sent" } as const)
+                : ({ code: emailHeld, status: "failed" } as const),
+            ),
+            Effect.catchTag("MailError", ({ code }) =>
+              Effect.succeed({ code, status: "failed" } as const),
+            ),
+            Effect.flatMap(({ code, status }) =>
+              Effect.flatMap(Clock.currentTimeMillis, (settled) =>
+                settle(row.id, status, code, settled),
+              ),
+            ),
+          );
 
         return Emails.of({
           chargeInvite: Effect.fn("Emails.chargeInvite")(function* chargeInvite(senderId: UserId) {
@@ -389,6 +494,158 @@ export class Emails extends Context.Service<
             return lost.length;
           }).pipe(dieOnDatabaseError, Effect.withSpan("Emails.failLost")),
 
+          sendAsked: Effect.fn("Emails.sendAsked")(function* sendAsked(deliveryId: DeliveryId) {
+            yield* Effect.annotateCurrentSpan("delivery.id", deliveryId);
+            const delivery = yield* db.query.delivery.findFirst({
+              where: { id: deliveryId },
+              with: { sender: true },
+            });
+            if (delivery === undefined || delivery.expiresAt === null) {
+              return;
+            }
+            // A sender can't email an expired link, so a row this late is an
+            // earlier notice.
+            const [row] = yield* reserve(
+              delivery.senderId,
+              deliveryId,
+              1,
+              yield* Clock.currentTimeMillis,
+              notExists(
+                db
+                  .select({ one: sql`1` })
+                  .from(schema.deliveryEmail)
+                  .where(
+                    and(
+                      eq(schema.deliveryEmail.deliveryId, deliveryId),
+                      gte(schema.deliveryEmail.createdAt, delivery.expiresAt),
+                    ),
+                  ),
+              ),
+            );
+            if (row === undefined) {
+              return;
+            }
+            // An upload through a file request carries its uploader's name in
+            // the title, and that is a stranger's text too.
+            const what =
+              delivery.requestId === null
+                ? delivery.title.replaceAll(/\s+/gu, " ")
+                : "files you received";
+            yield* options.background(
+              deliver(
+                "asked",
+                { deliveryId, id: row.id },
+                {
+                  ...askedMessage(what, `${options.appUrl}/deliveries?d=${deliveryId}`),
+                  to: delivery.sender.email,
+                },
+              ).pipe(
+                dieOnDatabaseError,
+                Effect.catchCause(() => Effect.logError("asked email not settled")),
+              ),
+            );
+          }, dieOnDatabaseError),
+
+          sendBack: Effect.gen(function* sendBack() {
+            const now = yield* Clock.currentTimeMillis;
+            const due = yield* (
+              db
+                .select({
+                  askId: schema.deliveryAsk.id,
+                  deliveryId: schema.delivery.id,
+                  // The query below keeps rows with an address only.
+                  email: sql<string>`${schema.deliveryAsk.email}`.as("asker_email"),
+                  senderId: schema.delivery.senderId,
+                  senderName: schema.user.name,
+                })
+                .from(schema.deliveryAsk)
+                .innerJoin(
+                  schema.delivery,
+                  eq(schema.delivery.revives, schema.deliveryAsk.deliveryId),
+                )
+                .innerJoin(schema.user, eq(schema.user.id, schema.delivery.senderId))
+                .where(
+                  and(
+                    isNotNull(schema.deliveryAsk.email),
+                    eq(schema.delivery.status, "ready"),
+                    gt(schema.delivery.expiresAt, new Date(now)),
+                  ),
+                )
+                // Rows held back by a full cap must not fill every batch.
+                .orderBy(sql`random()`)
+                .limit(BACK_PER_SWEEP)
+            );
+            const told = yield* Effect.forEach(
+              due,
+              ({ askId, deliveryId, email, senderId, senderName: name }) =>
+                Effect.gen(function* tellAsker() {
+                  const [row] = yield* reserve(senderId, deliveryId, 1, now);
+                  if (row === undefined) {
+                    return 0;
+                  }
+                  // Taking the address out is the claim, so two sweeps can't
+                  // both send and a send that dies isn't repeated.
+                  const claimed = yield* db
+                    .update(schema.deliveryAsk)
+                    .set({ email: null })
+                    .where(
+                      and(eq(schema.deliveryAsk.id, askId), isNotNull(schema.deliveryAsk.email)),
+                    )
+                    .returning({ id: schema.deliveryAsk.id });
+                  if (claimed.length === 0) {
+                    return 0;
+                  }
+                  const delivery = yield* deliveries.view(deliveryId);
+                  yield* deliver(
+                    "back",
+                    { deliveryId, id: row.id },
+                    {
+                      ...backMessage(name, delivery, `${options.appUrl}${delivery.link}`),
+                      to: email,
+                    },
+                  );
+                  return 1;
+                }),
+              { concurrency: 5 },
+            );
+            // Nobody revived it in time, or the revival has ended too.
+            const forgotten = yield* db
+              .update(schema.deliveryAsk)
+              .set({ email: null })
+              .where(
+                and(
+                  isNotNull(schema.deliveryAsk.email),
+                  or(
+                    lt(
+                      schema.deliveryAsk.createdAt,
+                      new Date(now - ASK_ADDRESS_DAYS * 24 * 60 * 60 * 1000),
+                    ),
+                    exists(
+                      db
+                        .select({ one: sql`1` })
+                        .from(schema.delivery)
+                        .where(
+                          and(
+                            eq(schema.delivery.revives, schema.deliveryAsk.deliveryId),
+                            or(
+                              eq(schema.delivery.status, "cancelled"),
+                              lte(schema.delivery.expiresAt, new Date(now)),
+                            ),
+                          ),
+                        ),
+                    ),
+                  ),
+                ),
+              )
+              .returning({ id: schema.deliveryAsk.id });
+            const total = told.reduce<number>((sum, count) => sum + count, 0);
+            yield* Effect.annotateCurrentSpan({
+              "asks.forgotten": forgotten.length,
+              "asks.told": total,
+            });
+            return total + forgotten.length;
+          }).pipe(dieOnDatabaseError, Effect.withSpan("Emails.sendBack")),
+
           sendDelivery: Effect.fn("Emails.sendDelivery")(function* sendDelivery(sender, input) {
             yield* limiter.check("emailRequests", sender.id);
             yield* Effect.annotateCurrentSpan("delivery.id", input.deliveryId);
@@ -415,24 +672,10 @@ export class Emails extends Context.Service<
               Effect.forEach(
                 Arr.zip(rows, addresses),
                 ([row, to]) =>
-                  mail.send({ ...content, replyTo: sender.email, to }).pipe(
-                    Effect.annotateSpans({
-                      "delivery.id": input.deliveryId,
-                      "mail.kind": "delivery",
-                    }),
-                    Effect.map((result) =>
-                      result === "sent"
-                        ? ({ code: null, status: "sent" } as const)
-                        : ({ code: emailHeld, status: "failed" } as const),
-                    ),
-                    Effect.catchTag("MailError", ({ code }) =>
-                      Effect.succeed({ code, status: "failed" } as const),
-                    ),
-                    Effect.flatMap(({ code, status }) =>
-                      Effect.flatMap(Clock.currentTimeMillis, (settled) =>
-                        settle(row.id, status, code, settled),
-                      ),
-                    ),
+                  deliver(
+                    "delivery",
+                    { deliveryId: input.deliveryId, id: row.id },
+                    { ...content, replyTo: sender.email, to },
                   ),
                 { concurrency: 5, discard: true },
               ).pipe(

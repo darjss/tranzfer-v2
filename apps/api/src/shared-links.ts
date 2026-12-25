@@ -141,6 +141,7 @@ export class SharedLinks extends Context.Service<
             yield* Effect.annotateCurrentSpan("link.refused", "expired");
             return yield* new LinkExpired({
               expiredAt: delivery.expiresAt,
+              senderName: delivery.sender.name,
               title: delivery.title,
             });
           }
@@ -160,6 +161,7 @@ export class SharedLinks extends Context.Service<
             yield* analytics.capture("link_opened", delivery.senderId, { kind: "delivery" });
           }
           return {
+            deliveryId: delivery.id,
             expiresAt: delivery.expiresAt,
             files,
             note: delivery.note,

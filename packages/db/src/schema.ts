@@ -20,6 +20,7 @@ import {
   text,
   uniqueIndex,
 } from "drizzle-orm/sqlite-core";
+import type { AnySQLiteColumn } from "drizzle-orm/sqlite-core";
 
 // D1 stamps rows in integer milliseconds. This is the only place that spells the
 // clock; every default and the plan code's comparisons import it.
@@ -54,16 +55,17 @@ export const signup = sqliteTable(
   (table) => [index("signup_ip_createdAt_idx").on(table.ip, table.createdAt)],
 );
 
-// One row per counted link password or access code attempt, right or wrong, and
-// per invite email charged to its sender. `key` is the link id for an unlock
-// and the user id for a code or an invite; `ip` is set for an unlock only. A row lands only while its windows are under the limits,
-// in the same statement that counts them (apps/api/src/attempts.ts; invites in
+// One row per counted link password or access code attempt, right or wrong, per
+// request for an expired link, and per invite email charged to its sender.
+// `key` is the link id for an unlock or an ask, and the user id for a code or
+// an invite; `ip` is set for an unlock or an ask only. A row lands only while
+// its windows are under the limits, in the same statement that counts them (apps/api/src/attempts.ts; invites in
 // emails.ts, where they share the daily email caps).
 export const attempt = sqliteTable(
   "attempt",
   {
     id: integer("id").primaryKey({ autoIncrement: true }),
-    kind: text("kind", { enum: ["code", "invite", "unlock"] }).notNull(),
+    kind: text("kind", { enum: ["ask", "code", "invite", "unlock"] }).notNull(),
     key: text("key").notNull(),
     ip: text("ip"),
     createdAt: timestamps.createdAt,
@@ -190,9 +192,15 @@ export const delivery = sqliteTable(
     // Set when the sender clears an ended delivery off the dashboard. The row
     // stays so the sweeper still purges it and its link still reads as ended.
     clearedAt: integer("cleared_at", { mode: "timestamp_ms" }),
+    // The expired delivery whose link this one took over. Unique, so a link is
+    // revived once per expiry even when two tabs try.
+    revives: text("revives")
+      .$type<DeliveryId>()
+      .references((): AnySQLiteColumn => delivery.id),
     ...timestamps,
   },
   (table) => [
+    uniqueIndex("delivery_revives_unique").on(table.revives),
     index("delivery_senderId_createdAt_idx").on(table.senderId, table.createdAt),
     index("delivery_requestId_idx").on(table.requestId),
     // The sweeper's lookups by status: abandoned open deliveries and markReady.
@@ -244,6 +252,34 @@ export const link = sqliteTable(
     createdAt: integer("created_at", { mode: "timestamp_ms" }).default(nowMs).notNull(),
   },
   (table) => [index("link_deliveryId_idx").on(table.deliveryId)],
+);
+
+// Someone holding an expired link asked its sender for the files again. Rules
+// in apps/api/src/asks.ts.
+export const deliveryAsk = sqliteTable(
+  "delivery_ask",
+  {
+    id: integer("id").primaryKey({ autoIncrement: true }),
+    deliveryId: text("delivery_id")
+      .$type<DeliveryId>()
+      .notNull()
+      .references(() => delivery.id),
+    // Plain text from a stranger. Empty means they left it out.
+    name: text("name").notNull(),
+    note: text("note").notNull(),
+    // Lowercased. Null once it has served: told it's back, dismissed, or too
+    // old (`Emails.sendBack`).
+    email: text("email"),
+    createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull(),
+    // The row outlives a dismissal, so the same request can't come back.
+    dismissedAt: integer("dismissed_at", { mode: "timestamp_ms" }),
+  },
+  (table) => [
+    index("delivery_ask_deliveryId_idx").on(table.deliveryId),
+    index("delivery_ask_email_idx")
+      .on(table.id)
+      .where(sql`${table.email} is not null`),
+  ],
 );
 
 // What a recipient's browser reported about one file of a delivery. Bytes go
@@ -444,7 +480,9 @@ export const recipientDownload = sqliteTable(
   (table) => [primaryKey({ columns: [table.transferId, table.recipientId] })],
 );
 
-// One row per email a sender asked Tranzfer to send about a delivery. The
+// One row per email about a delivery: its sender emailed the link, or it is the
+// sender's own notice that someone asked for it again, or an asker's that it's
+// back. All count against the sender's daily cap. The
 // recipient's address is not stored: the send runs in the request's
 // waitUntil with the address in memory, and the sender's page already knows
 // what it typed. A row left queued means the isolate died mid-send; the

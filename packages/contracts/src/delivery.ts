@@ -86,6 +86,11 @@ export const NewDelivery = Schema.Struct({
     ),
   ),
   retentionDays: RetentionDays,
+  /**
+   * The caller's own expired delivery this one replaces. Its link then serves
+   * this delivery, and its note carries over.
+   */
+  revives: Schema.optional(DeliveryId),
   title: DeliveryTitle,
 });
 export type NewDelivery = typeof NewDelivery.Type;
@@ -145,6 +150,20 @@ export const DeliveryRecipient = Schema.Struct({
 });
 export type DeliveryRecipient = typeof DeliveryRecipient.Type;
 
+export const maxAskNoteLength = 300;
+
+/** Someone with the expired link asked for the files again. Their words are plain text. */
+export const DeliveryAsk = Schema.Struct({
+  askedAt: Schema.DateFromString,
+  id: Schema.Int,
+  /** Empty when they left it out, like `note`. */
+  name: Schema.String,
+  note: Schema.String,
+  /** They left an address to hear when it's back. The sender doesn't see it. */
+  willEmail: Schema.Boolean,
+});
+export type DeliveryAsk = typeof DeliveryAsk.Type;
+
 /** Who sent a delivery that came in through a request link. Email is optional. */
 export const DeliveryUploader = Schema.Struct({
   email: Schema.NullOr(Schema.String),
@@ -152,6 +171,8 @@ export const DeliveryUploader = Schema.Struct({
 });
 
 export const Delivery = Schema.Struct({
+  /** Requests for an expired delivery that its sender hasn't dismissed, newest first. */
+  asks: Schema.Array(DeliveryAsk),
   createdAt: Schema.DateFromString,
   download: Schema.NullOr(DeliveryDownload),
   expiresAt: Schema.NullOr(Schema.DateFromString),
@@ -179,6 +200,23 @@ export class DeliveryConflict extends Schema.TaggedError<
   DeliveryConflict,
   { readonly brand: unique symbol }
 >()("DeliveryConflict", {}) {}
+
+/**
+ * One file of a past delivery. `etag` is storage's hash of every byte it held,
+ * kept after the file was deleted; null when storage gave none.
+ */
+export const SentFile = Schema.Struct({
+  etag: Schema.NullOr(Schema.String),
+  path: Schema.String,
+  size: Schema.Int,
+});
+export type SentFile = typeof SentFile.Type;
+
+/** `revives` names a delivery that isn't the caller's, hasn't expired or was already revived. */
+export class DeliveryNotRevivable extends Schema.TaggedError<
+  DeliveryNotRevivable,
+  { readonly brand: unique symbol }
+>()("DeliveryNotRevivable", {}) {}
 
 /** Missing, or owned by someone else; the two look the same. */
 export class DeliveryNotFound extends Schema.TaggedError<

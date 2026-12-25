@@ -4,6 +4,7 @@ import {
   BillingUnavailable,
   DeliveryConflict,
   DeliveryNotFound,
+  DeliveryNotRevivable,
   DeliveryNotShareable,
   DeliveryRefused,
   InvalidUpload,
@@ -11,6 +12,7 @@ import {
   InviteRefused,
   LinkExpired,
   LinkLocked,
+  LinkNotExpired,
   LinkNotFound,
   LinkNotReady,
   NotUploaded,
@@ -52,6 +54,7 @@ const ApiErrors = Schema.Union([
   BillingUnavailable,
   DeliveryConflict,
   DeliveryNotFound,
+  DeliveryNotRevivable,
   DeliveryNotShareable,
   DeliveryRefused,
   InvalidUpload,
@@ -59,6 +62,7 @@ const ApiErrors = Schema.Union([
   InviteRefused,
   LinkExpired,
   LinkLocked,
+  LinkNotExpired,
   LinkNotFound,
   LinkNotReady,
   NotUploaded,
@@ -88,6 +92,8 @@ const planThatFits = (error: OverPlanLimit) =>
   );
 
 const tooMany = {
+  asksPerIp: "Too many requests from your network.",
+  asksPerLink: "Too many people are asking for this delivery at once.",
   authRequests: "Too many sign-in attempts from your network.",
   codeRedemptions: "Too many code attempts.",
   deliveriesPerDay: "Too many new deliveries in a day.",
@@ -166,6 +172,8 @@ const words = Match.type<ApiError | UploadFailed>().pipe(
         : `Our payment provider turned this down or didn't answer, so nothing changed and nothing was charged. Try again later, or write to ${supportEmail}.`,
     DeliveryConflict: () => "That delivery already exists. Refresh to see it.",
     DeliveryNotFound: () => "We can't find that delivery anymore.",
+    DeliveryNotRevivable: () =>
+      "This link can't be brought back. It still works, or it was already brought back. Refresh to see it.",
     DeliveryNotShareable: () =>
       "This delivery isn't ready or its link has ended, so there's nothing to email.",
     DeliveryRefused: (error) => refusal(error.reason),
@@ -177,6 +185,7 @@ const words = Match.type<ApiError | UploadFailed>().pipe(
         : `Your own email address isn't verified, so you can't invite people yet. Write to ${supportEmail}.`,
     LinkExpired: () => "This link has expired.",
     LinkLocked: () => "This delivery has a password. Ask the sender for it.",
+    LinkNotExpired: () => "This link is coming back. Reload the page to see it.",
     LinkNotFound: () => "This link doesn't work. It may have been cancelled.",
     LinkNotReady: () => "Still uploading. The link starts working once every file is finished.",
     NotUploaded: () => "Still finishing up on our end. Retry in a moment.",

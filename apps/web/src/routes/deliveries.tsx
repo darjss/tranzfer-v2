@@ -149,6 +149,7 @@ const DeliveriesPage = () => {
     clear,
     deliveries,
     dismiss,
+    dismissAsks,
     email,
     emailed,
     emailing,
@@ -624,6 +625,12 @@ const DeliveriesPage = () => {
             }}
             delivery={selected()}
             online={online()}
+            revival={{
+              connected: connected(),
+              dismissAsks,
+              maxRetentionDays: billing().maxRetentionDays,
+              send,
+            }}
             setPassword={setPassword}
           />
         </Errored>

@@ -25,10 +25,15 @@ const mono = css({ fontFamily: "mono", fontSize: "13", fontVariantNumeric: "tabu
 
 const stoppedWords = (error: ApiError | SaveStopped) =>
   Match.value(error).pipe(
-    Match.tag("SaveStopped", (stopped) =>
-      stopped.reason === "disk"
-        ? `Couldn't save ${stopped.path}. Check the folder has space, then resume.`
-        : "We lost the connection. Resume when you're back online.",
+    Match.tag(
+      "SaveStopped",
+      ({ path, reason }) =>
+        ({
+          changed:
+            "The sender uploaded the files again while you were saving. Reload this page to save the new ones.",
+          disk: `Couldn't save ${path}. Check the folder has space, then resume.`,
+          network: "We lost the connection. Resume when you're back online.",
+        })[reason],
     ),
     // The page's unlock lasts a day; a save that outlives it has to unlock again.
     Match.tag(

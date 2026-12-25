@@ -27,6 +27,7 @@ import { ApiClient } from "../../api/client";
 import { appError } from "../../api/errors";
 import { runEffect, RuntimeContext } from "../../api/solid-effect";
 import { bytes, files, fromNow, untilDate } from "../../dashboard/format";
+import { AskAgain } from "../../downloads/AskAgain";
 import { Previews } from "../../downloads/Previews";
 import { SaveAll } from "../../downloads/SaveAll";
 import { Unlock } from "../../downloads/Unlock";
@@ -39,7 +40,7 @@ const iconSize = css({ boxSize: "5" });
 
 // The three ways a link can fail each get their own page; anything else
 // reads through the shared error words.
-const LinkError = (props: { error: unknown }) => {
+const LinkError = (props: { access?: LinkAccess; error: unknown }) => {
   const error = () => appError(props.error);
   return (
     <Paper>
@@ -68,11 +69,15 @@ const LinkError = (props: { error: unknown }) => {
                   <PhClockBold class={iconSize} />
                 </StateIcon>
                 <Title>{expired().title} · Tranzfer</Title>
-                <h1 class={title}>{expired().title}</h1>
-                <p class={css({ color: "mut", mt: "3" })}>
+                <p class={from}>from {expired().senderName}</p>
+                <h1 class={cx(title, css({ mt: "1.5" }))}>{expired().title}</h1>
+                <p class={css({ color: "ink/80", mt: "3" })}>
                   This link expired on {untilDate(expired().expiredAt)} and its files are deleted.
-                  Ask the sender to send it again.
+                  Ask {expired().senderName} to send them again and this same link will work.
                 </p>
+                <Show when={props.access}>
+                  {(access) => <AskAgain access={access()} senderName={expired().senderName} />}
+                </Show>
               </>
             )}
           </Show>
@@ -311,7 +316,7 @@ export const LinkPage = (props: { token: LinkToken }) => {
 
   return (
     <Loading fallback={<Opening />}>
-      <Errored fallback={(error) => <LinkError error={error()} />}>
+      <Errored fallback={(error) => <LinkError access={access()} error={error()} />}>
         <Show
           when={linkError()}
           fallback={
@@ -345,7 +350,7 @@ export const LinkPage = (props: { token: LinkToken }) => {
             </Show>
           }
         >
-          {(error) => <LinkError error={error()} />}
+          {(error) => <LinkError access={access()} error={error()} />}
         </Show>
       </Errored>
     </Loading>

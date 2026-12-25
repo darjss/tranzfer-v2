@@ -5,6 +5,7 @@ import {
   maxTitleLength,
   InvalidUpload,
   NotUploaded,
+  partSize,
   RateLimited,
   TransferId,
   UploadRequest,
@@ -12,10 +13,12 @@ import {
 import {
   fingerprint,
   isTransientUploadError,
+  matchesObject,
   putAlreadyLanded,
   retryWhileNotUploaded,
   verifyParts,
 } from "@tranzfer/upload-core";
+import * as Arr from "effect/Array";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Option from "effect/Option";
@@ -241,6 +244,48 @@ describe("fingerprint", () => {
         .join("");
       expect(first.sha256).toBe(expected);
       expect(yield* fingerprint(new Blob([data]))).toEqual(first);
+    }),
+  );
+});
+
+describe("matchesObject", () => {
+  // How the comparison could lie: a flipped byte passes, an upload in parts is
+  // read as a plain MD5, or an ETag it can't read counts as a different file.
+  it.effect("reads R2's ETag for one PUT and for parts, and says when it can't tell", () =>
+    Effect.gen(function* matching() {
+      const matches = (file: Blob, tag: string) =>
+        Effect.promise(async () => await matchesObject(file, tag));
+      const small = new Blob([Uint8Array.from([1, 2, 3])]);
+      const single = yield* etag([1, 2, 3]);
+      expect(yield* matches(small, single)).toBe(true);
+      expect(yield* matches(small, `"${single}"`)).toBe(true);
+      expect(yield* matches(small, yield* etag([1, 2, 4]))).toBe(false);
+      expect(yield* matches(new Blob([]), yield* etag([]))).toBe(true);
+
+      const size = partSize(1);
+      const bytes = new Uint8Array(size + 3).fill(7);
+      const digests = yield* Effect.forEach(
+        [bytes.subarray(0, size), bytes.subarray(size)],
+        (part) => etag(part),
+      );
+      const joined = digests.flatMap((digest) =>
+        Arr.makeBy(16, (n) => Number.parseInt(digest.slice(n * 2, n * 2 + 2), 16)),
+      );
+      const whole = `${yield* etag(joined)}-2`;
+      const checked: number[] = [];
+      expect(
+        yield* Effect.promise(
+          async () =>
+            await matchesObject(new Blob([bytes]), whole, (done) => {
+              checked.push(done);
+            }),
+        ),
+      ).toBe(true);
+      expect(checked).toEqual([size, size + 3]);
+      bytes[7] = 0;
+      expect(yield* matches(new Blob([bytes]), whole)).toBe(false);
+      expect(yield* matches(new Blob([bytes]), whole.replace("-2", "-3"))).toBeUndefined();
+      expect(yield* matches(small, "not-an-md5")).toBeUndefined();
     }),
   );
 });

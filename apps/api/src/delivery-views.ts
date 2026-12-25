@@ -9,7 +9,7 @@ import * as Effect from "effect/Effect";
 import type { LinkTokens } from "./link-tokens";
 
 // How `Deliveries` reads a delivery back for its sender: the row, its link, the
-// people it names and what was reported downloaded.
+// people it names, who asked for it again and what was reported downloaded.
 
 type Db = Database["Service"]["db"];
 
@@ -18,6 +18,7 @@ export const isExpired = (expiresAt: Date | null, now: number) =>
 
 /** What `toView` needs beside the delivery's own row. */
 export const deliveryParts = {
+  asks: { orderBy: { id: "desc" }, where: { dismissedAt: { isNull: true } } },
   link: true,
   recipients: {
     orderBy: { connectionId: "asc" },
@@ -89,7 +90,16 @@ export const toView = Effect.fn("Deliveries.toView")(function* toView(
     return yield* Effect.die(new Error(`Delivery ${row.id} has no link`));
   }
   const now = yield* Clock.currentTimeMillis;
+  const status = row.status === "ready" && isExpired(row.expiresAt, now) ? "expired" : row.status;
   return Delivery.make({
+    // A cancel ends the link for good, so nothing is left to ask for.
+    asks: (status === "expired" ? row.asks : []).map((ask) => ({
+      askedAt: ask.createdAt,
+      id: ask.id,
+      name: ask.name,
+      note: ask.note,
+      willEmail: ask.email !== null,
+    })),
     createdAt: row.createdAt,
     download,
     expiresAt: row.expiresAt,
@@ -106,7 +116,7 @@ export const toView = Effect.fn("Deliveries.toView")(function* toView(
       status: recipientStatus(named),
     })),
     retentionDays: row.retentionDays,
-    status: row.status === "ready" && isExpired(row.expiresAt, now) ? "expired" : row.status,
+    status,
     title: row.title,
     transfers: row.transfers.map((transfer) => ({
       id: transfer.id,

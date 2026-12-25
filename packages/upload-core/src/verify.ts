@@ -1,3 +1,4 @@
+import { partCount, partSize } from "@tranzfer/contracts";
 import { createMD5 } from "hash-wasm";
 import type { FileSource } from "./fingerprint";
 
@@ -23,6 +24,43 @@ const md5Of = async (file: FileSource, start: number, end: number) => {
     return await feed(offset + SLICE);
   };
   return await feed(start);
+};
+
+/**
+ * Whether the file holds the bytes of a finished object, from the object's
+ * ETag: every byte's MD5 for a single PUT, and for a multipart upload the MD5
+ * of its parts' MD5s, then a dash and their count. Undefined when the ETag
+ * can't tell, because it has another form or its parts were cut differently.
+ */
+export const matchesObject = async (
+  file: FileSource,
+  etag: string,
+  onChecked?: (bytes: number) => void,
+) => {
+  const [, md5, parts] = /^"?([0-9a-f]{32})(?:-(\d+))?"?$/u.exec(etag) ?? [];
+  if (md5 === undefined) {
+    return undefined;
+  }
+  if (parts === undefined) {
+    return (await md5Of(file, 0, file.size)) === md5;
+  }
+  if (Number(parts) !== partCount(file.size)) {
+    return undefined;
+  }
+  const each = partSize(file.size);
+  const whole = await createMD5();
+  // Sequential for the same reason as verifyParts.
+  const feed = async (start: number): Promise<string> => {
+    if (start >= file.size) {
+      return whole.digest();
+    }
+    const end = Math.min(start + each, file.size);
+    const part = await md5Of(file, start, end);
+    whole.update(Uint8Array.from(part.match(/../gu) ?? [], (byte) => Number.parseInt(byte, 16)));
+    onChecked?.(end);
+    return await feed(end);
+  };
+  return (await feed(0)) === md5;
 };
 
 /**

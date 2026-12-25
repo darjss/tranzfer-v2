@@ -33,7 +33,7 @@ export const sweep = Effect.gen(function* sweep() {
   const emails = yield* Emails;
   const interest = yield* Interest;
   const attempts = yield* Attempts;
-  const [recovered, purged, reconciled, announced, lost, pruned, prunedAttempts] =
+  const [recovered, purged, reconciled, announced, lost, asked, pruned, prunedAttempts] =
     yield* Effect.all(
       [
         isolated("recoverFinalizing", transfers.recoverFinalizing),
@@ -41,14 +41,16 @@ export const sweep = Effect.gen(function* sweep() {
         isolated("reconcileStale", billing.reconcileStale),
         isolated("sendOpenings", interest.sendOpenings),
         isolated("failLost", emails.failLost),
+        isolated("sendBack", emails.sendBack),
         isolated("pruneSignups", pruneSignups),
         isolated("pruneAttempts", attempts.prune),
       ],
       { concurrency: 4 },
     );
-  if (recovered + purged + reconciled + announced + lost + pruned + prunedAttempts > 0) {
+  if (recovered + purged + reconciled + announced + lost + asked + pruned + prunedAttempts > 0) {
     yield* Effect.logInfo("sweep", {
       announced,
+      asked,
       lost,
       pruned,
       prunedAttempts,

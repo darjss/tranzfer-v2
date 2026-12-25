@@ -12,6 +12,7 @@ import type { Headers as HttpHeaders } from "effect/http/Headers";
 import * as HttpEffect from "effect/http/HttpEffect";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
 
+import { Asks } from "./asks";
 import { Billing } from "./billing";
 import { Auth, clientIp } from "./infrastructure/auth";
 import { Connections } from "./connections";
@@ -60,6 +61,7 @@ export const ApiHandlers = Api.toLayer(
     const deliveries = yield* Deliveries;
     const transfers = yield* Transfers;
     const links = yield* SharedLinks;
+    const asks = yield* Asks;
     const billing = yield* Billing;
     const userPlans = yield* Plans;
     const emails = yield* Emails;
@@ -72,6 +74,7 @@ export const ApiHandlers = Api.toLayer(
     return Api.of({
       AcceptConnection: ({ connectionId }) =>
         Effect.flatMap(sender, (id) => connections.accept(id, connectionId)),
+      AskForLink: (input, { headers }) => asks.ask(input, clientIp(headers)),
       BlockConnection: ({ connectionId }) =>
         Effect.flatMap(sender, (id) => connections.block(id, connectionId)),
       CancelDelivery: ({ deliveryId }) =>
@@ -83,6 +86,7 @@ export const ApiHandlers = Api.toLayer(
       CreateDelivery: (input) => Effect.flatMap(sender, (id) => deliveries.create(id, input)),
       CreateFileRequest: (input) => Effect.flatMap(sender, (id) => requests.create(id, input)),
       CreateRequestUpload: (input, { headers }) => requests.receive(input, clientIp(headers)),
+      DismissAsks: ({ deliveryId }) => Effect.flatMap(sender, (id) => asks.dismiss(id, deliveryId)),
       FinalizeRequestTransfer: ({ token, transferId }, { headers }) =>
         requests.finalize(token, clientIp(headers), transferId),
       FinalizeTransfer: ({ transferId }) =>
@@ -114,6 +118,8 @@ export const ApiHandlers = Api.toLayer(
       ListInbox: () => Effect.flatMap(sender, inbox.list),
       ListInboxFiles: ({ deliveryId }) =>
         Effect.flatMap(sender, (id) => inbox.files(id, deliveryId)),
+      ListSentFiles: ({ deliveryId }) =>
+        Effect.flatMap(sender, (id) => asks.sentFiles(id, deliveryId)),
       OpenBillingPortal: () => Effect.flatMap(sender, billing.portal),
       OpenFileRequest: ({ token }, { headers }) => requests.open(token, clientIp(headers)),
       OpenLink: ({ pageLoad, token, unlock }) => links.open(token, unlock, pageLoad),

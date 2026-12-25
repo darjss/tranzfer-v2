@@ -10,6 +10,7 @@ import { Button } from "../ui/Button";
 import { transfers } from "../uploads/store";
 import { Uploads } from "../uploads/uploads";
 import {
+  askWords,
   bytes,
   downloadWords,
   etaAt,
@@ -145,6 +146,7 @@ const sameMembers = (a: readonly Delivery[], b: readonly Delivery[]) =>
 // crash the retry.
 const sameGroups = (a: Record<Group, Delivery[]> | undefined, b: Record<Group, Delivery[]>) =>
   a !== undefined &&
+  sameMembers(a.asked, b.asked) &&
   sameMembers(a.ended, b.ended) &&
   sameMembers(a.interrupted, b.interrupted) &&
   sameMembers(a.moving, b.moving) &&
@@ -153,6 +155,8 @@ const sameGroups = (a: Record<Group, Delivery[]> | undefined, b: Record<Group, D
 function Row(
   props: RowActions & {
     clear?: () => void;
+    /** Someone asked for this expired delivery again. */
+    asked?: boolean;
     delivery: Delivery;
     online: boolean;
     compact?: boolean;
@@ -287,6 +291,18 @@ function Row(
             </Match>
           </Switch>
         </p>
+        <Show when={props.asked}>
+          <p
+            class={css({
+              fontWeight: "medium",
+              mt: "1",
+              overflowWrap: "anywhere",
+              textStyle: "sm",
+            })}
+          >
+            {askWords(props.delivery)}
+          </p>
+        </Show>
         <Show when={moving() || live.kind() === "needsFile"}>
           <Progress
             class={css({ mt: "2.5" })}
@@ -311,6 +327,16 @@ function Row(
               <Match when={live.kind() === "failed"}>
                 <Button onClick={retryFailed} size="sm">
                   Retry
+                </Button>
+              </Match>
+              <Match when={props.asked}>
+                <Button
+                  onClick={() => {
+                    props.select(props.delivery.id);
+                  }}
+                  size="sm"
+                >
+                  Send again
                 </Button>
               </Match>
               <Match when={live.kind() === "needsFile"}>
@@ -402,14 +428,24 @@ export function Board(
   const groups = createMemo(
     () => {
       const byGroup: Record<Group, Delivery[]> = {
+        asked: [],
         ended: [],
         interrupted: [],
         moving: [],
         ready: [],
       };
       for (const delivery of props.deliveries) {
-        const roll = rollup(delivery, (id) => transfers[id]);
-        byGroup[groupOf(kindOf(delivery.status, roll, props.online))].push(delivery);
+        const group =
+          delivery.status === "expired" && delivery.asks.length > 0
+            ? "asked"
+            : groupOf(
+                kindOf(
+                  delivery.status,
+                  rollup(delivery, (id) => transfers[id]),
+                  props.online,
+                ),
+              );
+        byGroup[group].push(delivery);
       }
       return byGroup;
       // Progress ticks rerun this, but rarely move a delivery between groups;
@@ -420,6 +456,28 @@ export function Board(
 
   return (
     <div class={css({ display: "grid", gap: "10" })}>
+      <Show when={groups().asked.length > 0}>
+        <Section
+          count={groups().asked.length}
+          note="These links expired and someone wants the files. Send them again and the same link works."
+          title="Asked for again"
+        >
+          <ul class={list}>
+            <For each={groups().asked}>
+              {(delivery) => (
+                <Row
+                  asked
+                  delivery={delivery}
+                  online={props.online}
+                  select={props.select}
+                  cancel={props.cancel}
+                  sendAgain={props.sendAgain}
+                />
+              )}
+            </For>
+          </ul>
+        </Section>
+      </Show>
       <Show when={groups().moving.length > 0}>
         <Section count={groups().moving.length} title="Moving now">
           <ul class={list}>

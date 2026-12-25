@@ -5,10 +5,10 @@ import { css } from "styled-system/css";
 
 import { appError } from "../api/errors";
 import { RuntimeContext } from "../api/solid-effect";
-import { Button } from "../ui/Button";
 import { Uploads } from "../uploads/uploads";
 import { bytes } from "./format";
 import { sheetBlock, sheetHeading } from "./parts";
+import { PickFiles } from "./PickFiles";
 
 const resumeProblem = (
   problem: "changed" | "gone" | "policy" | "unreadable" | "unknown",
@@ -37,15 +37,8 @@ export function ResumeUpload(props: { confirmed: number; delivery: Delivery; nee
   // Folder picks matter only when a transfer actually sits in one.
   const hasNestedPaths = () =>
     props.delivery.transfers.some((transfer) => transfer.path.includes("/"));
-  let resumeFiles: HTMLInputElement | undefined;
-  let resumeFolder: HTMLInputElement | undefined;
 
-  const resumePicked = async (input: HTMLInputElement) => {
-    const picked = [...(input.files ?? [])];
-    input.value = "";
-    if (picked.length === 0) {
-      return;
-    }
+  const resumePicked = async (picked: readonly File[]) => {
     const { delivery } = props;
     // Verifying a reselected file hashes every stored part, so a big file can
     // hold the pick for minutes; the block must say why it is waiting.
@@ -72,29 +65,13 @@ export function ResumeUpload(props: { confirmed: number; delivery: Delivery; nee
         <p class={css({ color: "ink/80", mt: "2", textStyle: "sm" })}>
           {bytes(props.confirmed)} already uploaded.
         </p>
-        <div class={css({ display: "flex", flexWrap: "wrap", gap: "2.5", mt: "3" })}>
-          <Button
-            disabled={checking() !== undefined}
-            onClick={() => {
-              resumeFiles?.click();
-            }}
-            size="sm"
-          >
-            Choose files
-          </Button>
-          <Show when={hasNestedPaths()}>
-            <Button
-              disabled={checking() !== undefined}
-              onClick={() => {
-                resumeFolder?.click();
-              }}
-              size="sm"
-              variant="outline"
-            >
-              Choose folder
-            </Button>
-          </Show>
-        </div>
+        <PickFiles
+          busy={checking() !== undefined}
+          nested={hasNestedPaths()}
+          pick={(files) => {
+            void resumePicked(files);
+          }}
+        />
         <Show when={checking()}>
           {(progress) => (
             <p
@@ -111,30 +88,6 @@ export function ResumeUpload(props: { confirmed: number; delivery: Delivery; nee
                 : `Checking ${bytes(progress().checked)} of ${bytes(progress().total)} you already sent`}
             </p>
           )}
-        </Show>
-        <input
-          class={css({ display: "none" })}
-          multiple
-          onChange={(event) => {
-            void resumePicked(event.currentTarget);
-          }}
-          ref={(element) => {
-            resumeFiles = element;
-          }}
-          type="file"
-        />
-        <Show when={hasNestedPaths()}>
-          <input
-            class={css({ display: "none" })}
-            onChange={(event) => {
-              void resumePicked(event.currentTarget);
-            }}
-            ref={(element) => {
-              resumeFolder = element;
-            }}
-            type="file"
-            webkitdirectory=""
-          />
         </Show>
         <Show when={resumeProblems().length > 0}>
           <ul

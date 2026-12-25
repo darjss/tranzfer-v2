@@ -2,6 +2,7 @@ import {
   checkFiles,
   DeliveryConflict,
   DeliveryNotFound,
+  DeliveryNotRevivable,
   OverPlanLimit,
   plans,
   RateLimited,
@@ -40,6 +41,7 @@ import { LinkTokens, newLinkId } from "./link-tokens";
 import { hashPassword } from "./passwords";
 import { secondsUntilRoom } from "./attempts";
 import { Plans } from "./plans";
+import { linkWrites, noteFrom, revivable } from "./revivals";
 import { Storage } from "./storage";
 
 // D1 caps a statement at 100 bound parameters and a transfer row binds 8.
@@ -74,10 +76,11 @@ const direct: Origin = { requestId: null, uploaderEmail: null, uploaderName: nul
 
 /**
  * Rules a delivery has besides its sender's limits: an upload through a file
- * request, or people it names. `condition` joins the statement that inserts
- * the delivery, so the rules hold when others race. `explain` runs when that
- * statement inserted nothing and the owner's own limits do not explain it. It
- * fails with why the rules refused, or succeeds when nothing it can name did.
+ * request, people it names, or an expired link it takes over. `condition`
+ * joins the statement that inserts the delivery, so the rules hold when others
+ * race. `explain` runs when that statement inserted nothing and the owner's own
+ * limits do not explain it. It fails with why the rules refused, or succeeds
+ * when nothing it can name did.
  */
 export interface Intake<E> {
   readonly origin: Origin;
@@ -94,6 +97,7 @@ const sameDelivery = (senderId: UserId, input: NewDelivery, origin: Origin, row:
   row.uploaderEmail === origin.uploaderEmail &&
   row.retentionDays === input.retentionDays &&
   row.title === input.title &&
+  row.revives === (input.revives ?? null) &&
   row.recipients.length === (input.recipients?.length ?? 0) &&
   row.recipients.every((named) => input.recipients?.includes(named.connectionId)) &&
   row.transfers.length === input.files.length &&
@@ -116,6 +120,10 @@ export class Deliveries extends Context.Service<
      * Named recipients must all be connected to the sender when it lands. A
      * retry of a create that landed returns it even if a connection ended
      * since; one that never landed is refused and creates nothing.
+     *
+     * With `revives`, the sender's expired delivery hands over its link in the
+     * same batch and leaves the dashboard. The new delivery has its own ids and
+     * object keys, so a purge of the old one can't touch it.
      */
     readonly create: (
       senderId: UserId,
@@ -123,6 +131,7 @@ export class Deliveries extends Context.Service<
     ) => Effect.Effect<
       Delivery,
       | DeliveryConflict
+      | DeliveryNotRevivable
       | DeliveryRefused
       | OverPlanLimit
       | RateLimited
@@ -131,6 +140,7 @@ export class Deliveries extends Context.Service<
     >;
     /** Bytes of the sender's deliveries that are open, or ready and not yet expired. */
     readonly activeBytes: (senderId: UserId) => Effect.Effect<number>;
+    /** The newest 50, plus older expired ones someone asked for again. */
     readonly list: (senderId: UserId) => Effect.Effect<readonly Delivery[]>;
     /** Stops signing, kills the link, aborts uploads and removes the objects; the sweeper confirms later. */
     readonly cancel: (
@@ -306,14 +316,25 @@ export class Deliveries extends Context.Service<
           or(eq(schema.connection.inviterId, senderId), eq(schema.connection.inviteeId, senderId)),
         );
 
-      const toPeople = (senderId: UserId, ids: readonly ConnectionId[]) => {
-        const connected = db.$count(schema.connection, connectedAmong(senderId, ids));
+      const fromSender = (senderId: UserId, { recipients = [], revives }: NewDelivery) => {
+        const connected = db.$count(schema.connection, connectedAmong(senderId, recipients));
         return {
-          condition: () => sql`${connected} = ${ids.length}`,
+          condition: (_requestedBytes: number, now: number) => {
+            const everyoneConnected = sql`${connected} = ${recipients.length}`;
+            return revives === undefined
+              ? everyoneConnected
+              : sql`${everyoneConnected} and ${revivable(db, senderId, revives, now)} = 1`;
+          },
           explain: () =>
-            Effect.gen(function* explainRecipients() {
-              if ((yield* connected) < ids.length) {
+            Effect.gen(function* explainSender() {
+              if ((yield* connected) < recipients.length) {
                 return yield* new RecipientNotConnected();
+              }
+              if (
+                revives !== undefined &&
+                (yield* revivable(db, senderId, revives, yield* Clock.currentTimeMillis)) === 0
+              ) {
+                return yield* new DeliveryNotRevivable();
               }
             }),
           origin: direct,
@@ -362,8 +383,10 @@ export class Deliveries extends Context.Service<
                 qb
                   .select({
                     id: sql<DeliveryId>`${input.id}`.as("id"),
+                    note: sql<string>`${noteFrom(db, input.revives)}`.as("note"),
                     requestId: sql<RequestId | null>`${origin.requestId}`.as("request_id"),
                     retentionDays: sql<RetentionDays>`${input.retentionDays}`.as("retention_days"),
+                    revives: sql<DeliveryId | null>`${input.revives ?? null}`.as("revives"),
                     senderId: schema.user.id,
                     title: sql<string>`${input.title}`.as("title"),
                     uploaderEmail: sql<string | null>`${origin.uploaderEmail}`.as("uploader_email"),
@@ -391,7 +414,7 @@ export class Deliveries extends Context.Service<
                   })),
                 ),
               ),
-              db.insert(schema.link).values({ deliveryId: input.id, id: linkId }),
+              ...linkWrites(db, input, linkId, now),
               ...(input.recipients === undefined
                 ? []
                 : [
@@ -531,12 +554,7 @@ export class Deliveries extends Context.Service<
               requestedDays: input.retentionDays,
             });
           }
-          const delivery = yield* insert(
-            senderId,
-            plan,
-            input,
-            input.recipients === undefined ? undefined : toPeople(senderId, input.recipients),
-          );
+          const delivery = yield* insert(senderId, plan, input, fromSender(senderId, input));
           yield* analytics.capture("delivery_created", senderId, {
             bytes: input.files.reduce((total, file) => total + file.size, 0),
             files: input.files.length,
@@ -544,12 +562,26 @@ export class Deliveries extends Context.Service<
           return delivery;
         }, dieOnDatabaseError),
         list: Effect.fn("Deliveries.list")(function* list(senderId: UserId) {
-          const rows = yield* db.query.delivery.findMany({
+          const newest = yield* db.query.delivery.findMany({
             limit: 50,
             orderBy: { createdAt: "desc" },
             where: { clearedAt: { isNull: true }, senderId },
             with: deliveryParts,
           });
+          // An ask can come weeks later, when 50 newer deliveries hide its own.
+          const asked = yield* db.query.delivery.findMany({
+            limit: 50,
+            orderBy: { createdAt: "desc" },
+            where: {
+              asks: { dismissedAt: { isNull: true } },
+              clearedAt: { isNull: true },
+              id: { notIn: newest.map((row) => row.id) },
+              senderId,
+              status: "ready",
+            },
+            with: deliveryParts,
+          });
+          const rows = [...newest, ...asked];
           yield* Effect.annotateCurrentSpan("delivery.count", rows.length);
           const downloads = yield* downloadsOf(
             db,

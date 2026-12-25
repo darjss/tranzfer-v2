@@ -19,12 +19,15 @@ import {
   sheetHeading,
 } from "./parts";
 import { ResumeUpload } from "./ResumeUpload";
+import { ReviveLink } from "./ReviveLink";
+import type { LinkRevival } from "./ReviveLink";
 import "./dashboard.css";
 
 function Details(props: {
   cancel: (deliveryId: DeliveryId) => Promise<string | undefined>;
   delivery: Delivery;
   online: boolean;
+  revival: LinkRevival;
   setPassword: (deliveryId: DeliveryId, password: string | null) => Promise<string | undefined>;
 }) {
   const live = liveDelivery(props);
@@ -117,6 +120,11 @@ function Details(props: {
         delivery={props.delivery}
         needsFile={live.roll().needsFile}
       />
+
+      {/* Keyed, so a pick for one delivery never shows under another. */}
+      <Show when={props.delivery.status === "expired" && props.delivery.id} keyed>
+        {(_id) => <ReviveLink delivery={props.delivery} revival={props.revival} />}
+      </Show>
 
       <section class={sheetBlock}>
         <h3 class={sheetHeading}>Link</h3>
@@ -236,6 +244,7 @@ export function DeliverySheet(props: {
   close: () => void;
   delivery: Delivery | undefined;
   online: boolean;
+  revival: LinkRevival;
   setPassword: (deliveryId: DeliveryId, password: string | null) => Promise<string | undefined>;
 }) {
   let dialog: HTMLDialogElement | undefined;
@@ -366,6 +375,7 @@ export function DeliverySheet(props: {
               cancel={props.cancel}
               delivery={delivery()}
               online={props.online}
+              revival={props.revival}
               setPassword={props.setPassword}
             />
           </div>

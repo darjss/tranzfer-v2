@@ -24,21 +24,29 @@ export const secondsUntilRoom = (
   return reopensAt > now ? Math.ceil((reopensAt - now) / 1000) : undefined;
 };
 
+// The windows an attempt of each kind has to fit in.
+const windowsOf = {
+  ask: { ip: "asksPerIp", key: "asksPerLink" },
+  code: { ip: undefined, key: "codeRedemptions" },
+  unlock: { ip: "passwordAttemptsPerIp", key: "passwordAttemptsPerLink" },
+} as const;
+
 /**
- * Link password and access code attempts, counted exactly in D1. A database
- * error dies, so an attempt is never let through uncounted.
+ * Link password and access code attempts and requests for an expired link,
+ * counted exactly in D1. A database error dies, so an attempt is never let
+ * through uncounted.
  */
 export class Attempts extends Context.Service<
   Attempts,
   {
     /**
      * Counts one attempt, or refuses it with the limit that is full. An unlock
-     * counts per link and per client IP, a code per user.
+     * and an ask count per link and per client IP, a code per user.
      */
     readonly take: (
       attempt:
         | { readonly kind: "code"; readonly key: string }
-        | { readonly kind: "unlock"; readonly key: string; readonly ip: string },
+        | { readonly kind: "ask" | "unlock"; readonly key: string; readonly ip: string },
     ) => Effect.Effect<void, RateLimited>;
     /**
      * Deletes rows no window counts any more, so a client IP lives minutes at
@@ -55,11 +63,12 @@ export class Attempts extends Context.Service<
       return Attempts.of({
         prune: Effect.gen(function* prune() {
           const now = yield* Clock.currentTimeMillis;
-          const { codeRedemptions, passwordAttemptsPerIp, passwordAttemptsPerLink } = rateLimits;
           const longestWindowSeconds = Math.max(
-            codeRedemptions.windowSeconds,
-            passwordAttemptsPerIp.windowSeconds,
-            passwordAttemptsPerLink.windowSeconds,
+            ...Object.values(windowsOf).flatMap(({ ip, key }) =>
+              ip === undefined
+                ? [rateLimits[key].windowSeconds]
+                : [rateLimits[key].windowSeconds, rateLimits[ip].windowSeconds],
+            ),
           );
           const olderThan = (seconds: number) =>
             lt(schema.attempt.createdAt, new Date(now - seconds * 1000));
@@ -86,14 +95,11 @@ export class Attempts extends Context.Service<
             ),
             rule: rateLimits[limit],
           });
-          const own = window(
-            attempt.kind === "unlock" ? "passwordAttemptsPerLink" : "codeRedemptions",
-            eq(schema.attempt.key, attempt.key),
-          );
+          const own = window(windowsOf[attempt.kind].key, eq(schema.attempt.key, attempt.key));
           const windows =
-            attempt.kind === "unlock"
-              ? [own, window("passwordAttemptsPerIp", eq(schema.attempt.ip, attempt.ip))]
-              : [own];
+            attempt.kind === "code"
+              ? [own]
+              : [own, window(windowsOf[attempt.kind].ip, eq(schema.attempt.ip, attempt.ip))];
           // One statement counts every window and adds the row, so concurrent
           // attempts can't pass a limit.
           const [taken] = yield* db
@@ -102,7 +108,7 @@ export class Attempts extends Context.Service<
               qb
                 .select({
                   createdAt: sql<Date>`${now}`.as("created_at"),
-                  ip: sql<string | null>`${attempt.kind === "unlock" ? attempt.ip : null}`.as("ip"),
+                  ip: sql<string | null>`${attempt.kind === "code" ? null : attempt.ip}`.as("ip"),
                   key: sql<string>`${attempt.key}`.as("key"),
                   kind: sql<typeof attempt.kind>`${attempt.kind}`.as("kind"),
                 })
