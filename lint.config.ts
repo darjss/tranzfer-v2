@@ -353,9 +353,9 @@ export const lintConfig = (
 
 export const rootLint = lintConfig(
   {
-    api: ["apps/api/**", "apps/web/src/**", "e2e/**", "packages/**"],
-    components: ["apps/web/**/*.tsx"],
-    web: ["apps/web/**"],
+    api: ["apps/api/**", "apps/desktop/src/**", "apps/web/src/**", "e2e/**", "packages/**"],
+    components: ["apps/desktop/**/*.tsx", "apps/web/**/*.tsx"],
+    web: ["apps/desktop/src/renderer/**", "apps/web/**"],
   },
   { root: true },
 );
