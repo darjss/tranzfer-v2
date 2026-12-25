@@ -31,9 +31,11 @@ export default function Privacy() {
           misused.
         </li>
         <li>
-          <strong>Your deliveries.</strong> Titles, notes, file names, sizes, folder paths, the
-          link's expiry, a hash of its password if you set one, and the delivery's status. We need
-          these to show your dashboard and serve the link.
+          <strong>Your deliveries.</strong> Titles, notes, file names, sizes, folder paths, a
+          fingerprint of each file, the link's expiry, a hash of its password if you set one, and
+          the delivery's status. We need these to show your dashboard, serve the link and spare you
+          uploading a file you already have stored. Fingerprints are only ever compared with your
+          own.
         </li>
         <li>
           <strong>Your files.</strong> The bytes you upload, stored until the delivery ends.

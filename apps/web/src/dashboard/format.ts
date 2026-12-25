@@ -202,6 +202,8 @@ const idle = {
   inFlight: 0,
   interrupted: false,
   needsFile: false,
+  /** Bytes being checked against a stored copy or copied from it, not uploaded. */
+  reusing: 0,
   speed: 0,
   uploading: false,
 };
@@ -218,7 +220,13 @@ const withProgress = (roll: Rollup, progress: TransferProgress): Rollup => ({
 
 const addTransfer = (roll: Rollup, transfer: Transfer, local: TransferProgress | undefined) =>
   Match.valueTags(transferStatus(transfer, local), {
-    Active: ({ progress }) => withProgress(roll, progress),
+    Active: ({ progress }) => ({
+      ...withProgress(roll, progress),
+      reusing:
+        progress.phase === "checking" || progress.phase === "copying"
+          ? roll.reusing + transfer.size - progress.confirmed
+          : roll.reusing,
+    }),
     Cancelled: () => roll,
     Complete: () => ({ ...roll, confirmed: roll.confirmed + transfer.size }),
     // What the other tab sent when this one last looked; it only grows.
@@ -247,6 +255,29 @@ export const rollup = (
   return roll;
 };
 
+/** Bytes this browser still has to upload, as far as it knows. */
+export const toUpload = (total: number, { confirmed, reusing }: Rollup) =>
+  total - confirmed - reusing;
+
+/** What a file that is already stored is going through. Undefined for an ordinary upload. */
+export const reuseWords = (
+  size: number,
+  { checked, confirmed, phase, skipped }: TransferProgress,
+) => {
+  if (phase === "checking") {
+    return `Looks already uploaded. Checking every byte, ${bytes(checked)} of ${bytes(size)}`;
+  }
+  if (phase === "copying") {
+    return `Already uploaded. Copying it here, ${bytes(confirmed)} of ${bytes(size)}`;
+  }
+  if (skipped === 0) {
+    return undefined;
+  }
+  return skipped >= size
+    ? "Already uploaded, skipped"
+    : `${bytes(skipped)} already uploaded, skipped`;
+};
+
 /** One state per delivery. It picks the board group, the icon and the words. */
 export type Kind =
   | "cancelled"
@@ -259,6 +290,7 @@ export type Kind =
   | "needsFile"
   | "paused"
   | "ready"
+  | "reusing"
   | "starting";
 
 // Settled server states win. Past that, a failure outranks everything local,
@@ -276,6 +308,8 @@ export const kindOf = (status: Delivery["status"], roll: Rollup, online: boolean
     Match.when({ online: false, uploading: true }, () => "paused"),
     Match.when({ speed: (speed) => speed <= 0, uploading: true }, () => "starting"),
     Match.when({ uploading: true }, () => "moving"),
+    Match.when({ online: false, reusing: (left) => left > 0 }, () => "paused"),
+    Match.when({ reusing: (left) => left > 0 }, () => "reusing"),
     Match.when({ elsewhere: true }, () => "elsewhere"),
     Match.orElse(() => "finishing"),
   );
@@ -319,6 +353,11 @@ export const kindWords: Record<Kind, { readonly label: string; readonly detail: 
     label: "Paused, offline",
   },
   ready: { detail: "Ready. Anyone with the link can download.", label: "Ready" },
+  reusing: {
+    detail:
+      "These look like files you already have stored. We compare every byte, then copy the ones that match instead of uploading them.",
+    label: "Checking files you already uploaded",
+  },
   // No speed or time left until R2 has acknowledged real parts.
   starting: { detail: "", label: "Starting…" },
 };

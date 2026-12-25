@@ -7,7 +7,7 @@ import PhXBold from "~icons/ph/x-bold";
 import { Button } from "../ui/Button";
 import { liveDelivery } from "./deliveries";
 import { DeliveryFiles } from "./DeliveryFiles";
-import { bytes, etaAt, fromNow, kindWords, sentAt, speedAt, untilDate } from "./format";
+import { bytes, etaAt, fromNow, kindWords, sentAt, speedAt, toUpload, untilDate } from "./format";
 import {
   CopyLink,
   KindIcon,
@@ -93,7 +93,7 @@ function Details(props: {
             })}
           >
             {speedAt(live.roll().speed)} ·{" "}
-            {etaAt(live.total() - live.roll().confirmed, live.roll().speed)} left
+            {etaAt(toUpload(live.total(), live.roll()), live.roll().speed)} left
             <Show when={live.roll().inFlight > 0}> · {bytes(live.roll().inFlight)} in flight</Show>
           </p>
         </Show>

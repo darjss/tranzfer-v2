@@ -85,6 +85,8 @@ Capacity is active transfer space. It isn't storage you keep, and it isn't a mon
 
 A new delivery that would push active space past the plan's limit is refused before any bytes upload, with copy that names the limit and the upgrade.
 
+A file the sender already has in another live delivery isn't uploaded again (see [RELIABILITY.md](RELIABILITY.md#files-already-stored)), but it counts again. Each delivery holds its own copy with its own end date, so two live deliveries of the same 200 GB use 400 GB. Cancelling the old one gives its space back at once and leaves the new one alone. To stay inside a tight plan, send the new version first and then cancel the old one, or there is nothing left to copy from.
+
 ## Email
 
 Tranzfer sends seven emails, all from `Tranzfer <hello@tranzfer.app>`, as plain text with a simple HTML copy. Replies go to support@tranzfer.app, except on a sender's own delivery link:

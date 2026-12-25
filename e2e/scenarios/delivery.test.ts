@@ -344,6 +344,213 @@ layer(Target.layer)("staging deliveries", (it) => {
     }),
   );
 
+  it.effect("never twice · a stored file is copied, and outlives the delivery it came from", () =>
+    Effect.gen(function* neverTwice() {
+      const { anon, api, baseUrl } = yield* Target;
+      const clip = randomBytes(150 * MIB);
+      const notes = randomBytes(8 * 1024);
+      // The fingerprint samples a file, so an edit can leave it unchanged. This
+      // one claims the clip's: storage's ETag is what must tell them apart.
+      const edited = Buffer.from(clip);
+      edited[100 * MIB] = edited.readUInt8(100 * MIB) === 0 ? 1 : 0;
+      const print = () => ({ sha256: randomBytes(32).toString("hex"), version: 1 as const });
+      const prints = { clip: print(), notes: print() };
+      const file = (path: string, bytes: Buffer, fingerprint: typeof prints.clip) => ({
+        contentType: null,
+        fingerprint,
+        id: TransferId.make(randomUUID()),
+        lastModified: Date.now(),
+        path,
+        size: bytes.length,
+      });
+      const create = (files: NewDelivery["files"], title: string) =>
+        api.CreateDelivery({ files, id: DeliveryId.make(randomUUID()), retentionDays: 1, title });
+      const transferOf = (delivery: Effect.Success<ReturnType<typeof create>>, path: string) =>
+        required(
+          delivery.transfers.find((t) => t.path === path),
+          `delivery is missing ${path}`,
+        );
+      const partsOf = (bytes: Buffer) => {
+        const each = partSize(bytes.length);
+        return Array.from({ length: Math.ceil(bytes.length / each) }, (_, index) =>
+          bytes.subarray(index * each, (index + 1) * each),
+        );
+      };
+      const etagOf = (bytes: Buffer) => {
+        const parts = partsOf(bytes).map((part) => md5(part));
+        return `"${md5(Buffer.concat(parts)).toString("hex")}-${parts.length}"`;
+      };
+      const complete = (key: string, mpuId: string, etags: readonly string[]) =>
+        Effect.gen(function* completeUpload() {
+          const signed = yield* api.SignUpload({
+            key,
+            request: UploadRequest.cases.Complete.make({ uploadId: mpuId }),
+          });
+          const done = yield* Effect.promise(
+            async () => await send("POST", signed.url, completeXml(etags), "application/xml"),
+          );
+          expect(done.status).toBe(200);
+        });
+      const upload = (key: string, bytes: Buffer) =>
+        Effect.gen(function* uploadAll() {
+          const mpuId = yield* createUpload(api, key);
+          const etags = yield* Effect.forEach(partsOf(bytes), (part, index) =>
+            putPart(api, key, mpuId, index + 1, part),
+          );
+          yield* complete(key, mpuId, etags);
+        });
+
+      const first = yield* create(
+        [file("clip.mov", clip, prints.clip), file("notes.txt", notes, prints.notes)],
+        "Cut v1",
+      );
+      yield* Effect.gen(function* storedOnce() {
+        const firstClip = yield* transferOf(first, "clip.mov");
+        const firstNotes = yield* transferOf(first, "notes.txt");
+        yield* upload(firstClip.objectKey, clip);
+        yield* finalize(api, firstClip.id);
+        // As the browser sends a small file: one PUT, whose ETag is its plain MD5.
+        const put = yield* api.SignUpload({
+          key: firstNotes.objectKey,
+          request: UploadRequest.cases.Put.make({}),
+        });
+        const landed = yield* Effect.promise(
+          async () => await send("PUT", put.url, notes, undefined, put.headers),
+        );
+        expect(landed.status).toBe(200);
+        expect((yield* finalize(api, firstNotes.id)).status).toBe("ready");
+        const firstToken = LinkToken.make(first.link.slice("/d/".length));
+        const firstLink = yield* anon.OpenLink({ token: firstToken });
+
+        const second = yield* create(
+          [
+            file("clip.mov", clip, prints.clip),
+            file("edited.mov", edited, prints.clip),
+            file("notes.txt", notes, prints.notes),
+          ],
+          "Cut v2",
+        );
+        yield* Effect.gen(function* reused() {
+          const secondClip = yield* transferOf(second, "clip.mov");
+          const secondEdited = yield* transferOf(second, "edited.mov");
+          const secondNotes = yield* transferOf(second, "notes.txt");
+
+          // All three look stored. The ETag clears two and gives the edit away.
+          const stored = new Map(
+            (yield* api.ListStored({ deliveryId: second.id })).map((found) => [
+              found.transferId,
+              found,
+            ]),
+          );
+          const clipSource = yield* required(stored.get(secondClip.id), "the clip isn't offered");
+          const editedSource = yield* required(stored.get(secondEdited.id), "no offer to refuse");
+          const notesSource = yield* required(
+            stored.get(secondNotes.id),
+            "the notes aren't offered",
+          );
+          expect(clipSource).toMatchObject({ etag: etagOf(clip), sourceId: firstClip.id });
+          expect(editedSource.etag).not.toBe(etagOf(edited));
+          expect(notesSource).toMatchObject({
+            etag: `"${md5(notes).toString("hex")}"`,
+            sourceId: firstNotes.id,
+          });
+
+          // Copies every part with requests that carry no body. R2's answer for
+          // each has to be the MD5 of the local part, or the copy isn't the file.
+          const copy = (transfer: typeof secondClip, sourceId: TransferId, bytes: Buffer) =>
+            Effect.gen(function* copyAll() {
+              const mpuId = yield* createUpload(api, transfer.objectKey);
+              const began = Date.now();
+              const etags = yield* Effect.forEach(
+                partsOf(bytes),
+                (part, index) =>
+                  Effect.gen(function* copyPart() {
+                    const signed = yield* api.SignCopy({
+                      partNumber: index + 1,
+                      sourceId,
+                      transferId: transfer.id,
+                      uploadId: mpuId,
+                    });
+                    const answer = yield* Effect.promise(
+                      async () =>
+                        await send("PUT", signed.url, undefined, undefined, signed.headers),
+                    );
+                    const text = answer.body.toString("utf-8");
+                    expect({ status: answer.status, text }).toMatchObject({ status: 200 });
+                    const hex = md5(part).toString("hex");
+                    expect(text).toContain(hex);
+                    return hex;
+                  }),
+                { concurrency: 6 },
+              );
+              yield* Effect.log(`R2 copied ${bytes.length} bytes in ${Date.now() - began} ms`);
+              yield* complete(transfer.objectKey, mpuId, etags);
+              return yield* finalize(api, transfer.id);
+            });
+          yield* copy(secondClip, clipSource.sourceId, clip);
+          yield* copy(secondNotes, notesSource.sourceId, notes);
+
+          // The browser sends these itself, so R2 has to allow the headers.
+          const editedUpload = yield* createUpload(api, secondEdited.objectKey);
+          const late = yield* api.SignCopy({
+            partNumber: 1,
+            sourceId: editedSource.sourceId,
+            transferId: secondEdited.id,
+            uploadId: editedUpload,
+          });
+          const preflight = yield* Effect.promise(
+            async () =>
+              await send("OPTIONS", late.url, undefined, undefined, {
+                "access-control-request-headers": Object.keys(late.headers).join(","),
+                "access-control-request-method": "PUT",
+                origin: baseUrl,
+              }),
+          );
+          expect(preflight.headers.get("access-control-allow-origin")).toBe(baseUrl);
+          expect(preflight.headers.get("access-control-allow-headers")).toContain(
+            "x-amz-copy-source-range",
+          );
+
+          // Cancelling the first delivery deletes its objects at once: links
+          // already handed out die and a copy signed before finds no source.
+          yield* api.CancelDelivery({ deliveryId: first.id });
+          const dead = yield* Effect.forEach(firstLink.files, ({ url }) =>
+            Effect.promise(async () => (await send("GET", url)).status),
+          );
+          expect(dead).toEqual([404, 404]);
+          const orphan = yield* Effect.promise(
+            async () => await send("PUT", late.url, undefined, undefined, late.headers),
+          );
+          expect(orphan.status).toBe(404);
+          const refused = yield* Effect.flip(
+            api.SignCopy({
+              partNumber: 1,
+              sourceId: editedSource.sourceId,
+              transferId: secondEdited.id,
+              uploadId: editedUpload,
+            }),
+          );
+          expect(refused._tag).toBe("InvalidUpload");
+
+          // The second delivery finishes and serves the right bytes without it.
+          yield* upload(secondEdited.objectKey, edited);
+          expect((yield* finalize(api, secondEdited.id)).status).toBe("ready");
+          const link = yield* anon.OpenLink({
+            token: LinkToken.make(second.link.slice("/d/".length)),
+          });
+          const digests = yield* Effect.forEach(link.files, ({ path, url }) =>
+            Effect.promise(async () => [path, sha256((await send("GET", url)).body)] as const),
+          );
+          expect(Object.fromEntries(digests)).toEqual({
+            "clip.mov": sha256(clip),
+            "edited.mov": sha256(edited),
+            "notes.txt": sha256(notes),
+          });
+        }).pipe(Effect.ensuring(cleanup(api, second.id)));
+      }).pipe(Effect.ensuring(cleanup(api, first.id)));
+    }),
+  );
+
   it.effect("signing rules · invalid uploads rejected on an open delivery", () =>
     Effect.gen(function* rules() {
       const { anon, api } = yield* Target;

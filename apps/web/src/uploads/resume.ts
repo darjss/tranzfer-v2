@@ -1,6 +1,6 @@
 import type { Uppy } from "@uppy/core";
 import type { Body } from "@uppy/core/utils";
-import { basename, partSize, UploadRequest } from "@tranzfer/contracts";
+import { basename, partCount, partSize, UploadRequest } from "@tranzfer/contracts";
 import type { Delivery, DeliveryId, LinkToken, Transfer, TransferId } from "@tranzfer/contracts";
 import {
   fingerprint,
@@ -20,10 +20,11 @@ import type { VerifyReply, VerifyRequest } from "./hash.worker";
 import { ledger } from "./ledger";
 import { forget, readAll } from "./recovery";
 import type { RecoveryRecord } from "./recovery";
+import type { Reuse } from "./reuse";
 import type { UploadSpans } from "./spans";
 import { patchTransfer, transfers } from "./store";
 import { claim, sendingElsewhere } from "./tabs";
-import { finalizeFor, signFor, start } from "./transport";
+import { finalizeFor, signFor } from "./transport";
 import type { TransferMeta } from "./transport";
 
 // Picking transfers back up after a refresh or a closed tab: rebuild their
@@ -46,17 +47,22 @@ const RECORD_WINDOW_MS = 7 * 24 * 60 * 60 * 1000;
 export const verifyInWorker = (request: VerifyRequest, onChecked: (bytes: number) => void) =>
   Effect.callback<boolean | undefined, Cause.UnknownError>((resume) => {
     const worker = new Worker(new URL("hash.worker.ts", import.meta.url), { type: "module" });
+    // A worker outlives its last message, and a folder can check a thousand files.
+    const settle = (result: Effect.Effect<boolean | undefined, Cause.UnknownError>) => {
+      worker.terminate();
+      resume(result);
+    };
     worker.addEventListener("message", ({ data }: MessageEvent<VerifyReply>) => {
       if ("checked" in data) {
         onChecked(data.checked);
       } else if ("ok" in data) {
-        resume(Effect.succeed(data.ok));
+        settle(Effect.succeed(data.ok));
       } else {
-        resume(Effect.fail(new Cause.UnknownError(undefined, "hash worker failed")));
+        settle(Effect.fail(new Cause.UnknownError(undefined, "hash worker failed")));
       }
     });
     worker.addEventListener("error", (event) => {
-      resume(Effect.fail(new Cause.UnknownError(event, "hash worker crashed")));
+      settle(Effect.fail(new Cause.UnknownError(event, "hash worker crashed")));
     });
     // The options form: a worker takes a transfer list, not a target origin.
     worker.postMessage(request, { transfer: [] });
@@ -145,7 +151,7 @@ export const restore = Effect.fn("Uploads.restore")(function* restore(
 export const resume = Effect.fn("Uploads.resume")(function* resume(
   api: ApiClient["Service"],
   spans: UploadSpans["Service"],
-  runFork: RunFork,
+  reuse: Reuse["Service"],
   engine: Effect.Effect<Uppy<TransferMeta, Body>>,
   delivery: Pick<Delivery, "id" | "transfers">,
   files: readonly File[],
@@ -165,6 +171,11 @@ export const resume = Effect.fn("Uploads.resume")(function* resume(
   const candidates = delivery.transfers.filter(
     (transfer) => transfers[transfer.id]?.phase === "needsFile" && recordOf.has(transfer.id),
   );
+  // A copy the tab didn't finish continues as one, instead of as an upload.
+  const stored =
+    token === undefined && candidates.length > 0
+      ? yield* reuse.storedFor(delivery.id)
+      : new Map<string, never>();
   const claimed = new Set<TransferId>();
   // Totals across every file of this pick: listed grows as each file's parts
   // are listed, spent is what finished files already hashed.
@@ -274,7 +285,9 @@ export const resume = Effect.fn("Uploads.resume")(function* resume(
     const { listed, record, transfer, verifyMillis } = matched;
     claimed.add(transfer.id);
     const done = new Set(listed.map((part) => part.partNumber));
-    ledger.entry(transfer.id, transfer.objectKey).doneParts = done;
+    const entry = ledger.entry(transfer.id, transfer.objectKey);
+    entry.doneParts = done;
+    entry.uploadId = record.uploadId;
     const fileId = uppy.addFile({
       data: file,
       meta: {
@@ -303,7 +316,9 @@ export const resume = Effect.fn("Uploads.resume")(function* resume(
       "duration.ms": verifyMillis,
       parts: listed.length,
     });
-    runFork(start(spans, uppy, fileId, transfer.id));
+    // With every part there, only Complete is left and nothing needs a source.
+    const source = done.size < partCount(transfer.size) ? stored.get(transfer.id) : undefined;
+    yield* reuse.launch(uppy, fileId, transfer, file, source);
   }
   yield* Effect.annotateCurrentSpan({
     "resume.matched": claimed.size,

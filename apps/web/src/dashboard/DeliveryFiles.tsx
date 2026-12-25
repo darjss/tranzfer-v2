@@ -8,7 +8,7 @@ import { RuntimeContext } from "../api/solid-effect";
 import { Button } from "../ui/Button";
 import { transfers } from "../uploads/store";
 import { Uploads } from "../uploads/uploads";
-import { bytes, files, kindWords, transferStatus } from "./format";
+import { bytes, files, kindWords, reuseWords, transferStatus } from "./format";
 import type { Kind } from "./format";
 import { KindIcon, kindText, Progress, sheetBlock, sheetHeading } from "./parts";
 
@@ -37,6 +37,10 @@ export function DeliveryFiles(props: { transfers: Delivery["transfers"] }) {
         <For each={props.transfers}>
           {(transfer) => {
             const status = createMemo(() => transferStatus(transfer, transfers[transfer.id]));
+            const reused = createMemo(() => {
+              const progress = transfers[transfer.id];
+              return progress === undefined ? undefined : reuseWords(transfer.size, progress);
+            });
             const kind = () => fileKind[status()._tag];
             return (
               <li
@@ -114,6 +118,11 @@ export function DeliveryFiles(props: { transfers: Delivery["transfers"] }) {
                       </p>
                     </Match>
                   </Switch>
+                  <Show when={reused()}>
+                    {(words) => (
+                      <p class={css({ color: "mut", fontSize: "13", mt: "0.5" })}>{words()}</p>
+                    )}
+                  </Show>
                 </div>
                 <div class={css({ alignItems: "center", display: "flex", gap: "3" })}>
                   <Show when={Predicate.isTagged(status(), "Failed")}>
