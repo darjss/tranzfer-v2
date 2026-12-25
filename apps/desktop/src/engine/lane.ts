@@ -2,8 +2,8 @@ import * as Effect from "effect/Effect";
 
 import { limiterOf } from "./limiter";
 
-/** One slow or fast minute weighs about an eighth. A lasting change is most of it in ten. */
-const HALF_LIFE_MS = 5 * 60_000;
+/** One slow or fast minute weighs about a fifth. A lasting change is three quarters of it in six. */
+const HALF_LIFE_MS = 3 * 60_000;
 /** Less than this much moving is not enough to promise anything on. */
 const ENOUGH_MS = 20_000;
 /** A remembered speed counts as a minute of moving, so today's own soon outweighs it. */
