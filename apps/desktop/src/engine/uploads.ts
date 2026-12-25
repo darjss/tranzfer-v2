@@ -288,7 +288,12 @@ const make = Effect.gen(function* makeUploads() {
     if (file.state === "gone" || file.part_size !== partSize(file.size)) {
       // An upload begun with another version's part size can't be continued either.
       store.setFileState(file, "gone");
-      return yield* new Blocked({ file: file.path, problem: "gone" });
+      // A whole object is only ever gone because storage changed it (sendWhole).
+      // It is still there, so sending again would finalize the wrong bytes.
+      return yield* new Blocked({
+        file: file.path,
+        problem: isSinglePut(file.size) ? "corrupt" : "gone",
+      });
     }
     const blocked = (problem: Problem) => new Blocked({ file: file.path, problem });
     const source = yield* Effect.mapError(openSource(file.source), blocked);

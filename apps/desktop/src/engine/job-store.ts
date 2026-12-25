@@ -266,9 +266,9 @@ const make = (db: DatabaseSync) => {
     restartDownload: ({ id, job }: DownloadFile) => {
       restartDownload(job, id);
     },
-    /** Lets files storage lost begin again. Only a person asks for this. */
+    /** Lets files storage lost begin again, never a whole object it changed. Only a person asks for this. */
     restartGone: run(
-      "UPDATE upload_file SET state = 'uploading', upload_id = NULL WHERE job = ? AND state = 'gone'",
+      "UPDATE upload_file SET state = 'uploading', upload_id = NULL WHERE job = ? AND state = 'gone' AND upload_id IS NOT NULL",
     ),
     setBytes: ({ id, job }: DownloadFile, bytes: number) => {
       setBytes(bytes, job, id);
