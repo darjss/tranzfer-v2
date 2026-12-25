@@ -60,24 +60,34 @@ const Deadline = (props: { job: Job; limits: Limits | null; send: (intent: Inten
         >
           {words()}
         </p>
-        <For each={props.job.ways} keyed={(way) => way.how}>
-          {(way) => (
-            <Button
-              look="small"
-              onClick={() => {
-                if (way().how === "first") {
-                  props.send(Intent.cases.Act.make({ action: "first", key: props.job.key }));
-                } else if (props.limits !== null) {
-                  props.send(
-                    Intent.cases.SetLimits.make({ limits: { ...props.limits, sendMbps: null } }),
-                  );
-                }
-              }}
-            >
-              {wayWords(way())}
-            </Button>
-          )}
-        </For>
+        <div
+          class={css({
+            _empty: { display: "none" },
+            display: "flex",
+            flexWrap: "wrap",
+            gap: "2",
+            mt: "2",
+          })}
+        >
+          <For each={props.job.ways} keyed={(way) => way.how}>
+            {(way) => (
+              <Button
+                look="small"
+                onClick={() => {
+                  if (way().how === "first") {
+                    props.send(Intent.cases.Act.make({ action: "first", key: props.job.key }));
+                  } else if (props.limits !== null) {
+                    props.send(
+                      Intent.cases.SetLimits.make({ limits: { ...props.limits, sendMbps: null } }),
+                    );
+                  }
+                }}
+              >
+                {wayWords(way())}
+              </Button>
+            )}
+          </For>
+        </div>
       </>
     )}
   </Show>
