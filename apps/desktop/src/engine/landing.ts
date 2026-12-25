@@ -120,27 +120,6 @@ const numbered = (name: string, copy: number) => {
   return fit(kept === ext ? stem : name, `${copy === 1 ? "" : ` (${copy})`}${kept}`);
 };
 
-/**
- * Puts a version's files in a folder of their own, `Wedding (version 2)`, under
- * the names their sender gave them. Among the files of the version before, a
- * changed clip would be called `clip (2).mov`, and a project would open the old one.
- */
-export const inOwnFolder = <A extends { readonly path: string }>(
-  files: readonly A[],
-  title: string,
-  version: number,
-) => {
-  const top = files[0]?.path.split("/")[0] ?? "";
-  const shared = files.every(({ path }) => path.startsWith(`${top}/`));
-  // A title may hold what a folder's name may not.
-  const name = (shared ? top : title).replaceAll(/[/\\\p{Cc}\p{Bidi_Control}]/gu, "_");
-  const folder = fit(name, ` (version ${version})`);
-  return files.map((file) => ({
-    ...file,
-    path: `${folder}/${shared ? file.path.slice(top.length + 1) : file.path}`,
-  }));
-};
-
 // macOS and Windows treat these spellings as one file, and a folder made here
 // may end up there.
 const spelling = (name: string) => name.normalize("NFC").toLowerCase();
@@ -165,6 +144,41 @@ export const findFolder = async (folder: string) => {
     throw new Blocked({ file: null, problem: "folderGone" });
   }
   return real;
+};
+
+/**
+ * Makes a new folder in `root` for a version's files, `Wedding (version 2)`, and
+ * puts them in it under the names their sender gave them. Among files that were
+ * there before, a changed clip would be called `clip (2).mov`, and a project
+ * would open the old one.
+ */
+export const inOwnFolder = async <A extends { readonly path: string }>(
+  root: string,
+  files: readonly A[],
+  title: string,
+  version: number,
+) => {
+  const top = files[0]?.path.split("/")[0] ?? "";
+  const shared = files.every(({ path }) => path.startsWith(`${top}/`));
+  // A title may hold what a folder's name may not.
+  const name = (shared ? top : title).replaceAll(/[/\\\p{Cc}\p{Bidi_Control}]/gu, "_");
+  for (let copy = 1; ; copy += 1) {
+    const tail = ` (version ${version})${copy === 1 ? "" : ` (${copy})`}`;
+    const folder = localName(fit(name, tail));
+    try {
+      await mkdir(join(root, folder));
+    } catch (error) {
+      if (isTaken(error)) {
+        continue;
+      }
+      throw error;
+    }
+    await syncFolder(root);
+    return files.map((file) => ({
+      ...file,
+      path: `${folder}/${shared ? file.path.slice(top.length + 1) : file.path}`,
+    }));
+  }
 };
 
 /** An empty folder where files should be is the mount point of a disk that is out. */

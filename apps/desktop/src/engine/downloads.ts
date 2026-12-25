@@ -444,7 +444,7 @@ const make = Effect.gen(function* makeDownloads() {
         retryQuickly,
       );
 
-  const listFiles = Effect.fn("Downloads.list")(function* listFiles(job: JobRow) {
+  const listFiles = Effect.fn("Downloads.list")(function* listFiles(job: JobRow, folder: string) {
     const files: readonly InboxFile[] = yield* session
       .ask((api) => api.ListInboxFiles({ deliveryId: job.delivery }))
       .pipe(Effect.catchTag("DeliveryNotFound", ended));
@@ -466,9 +466,13 @@ const make = Effect.gen(function* makeDownloads() {
           }),
         )
     );
+    const placed = yield* disk(
+      null,
+      async () => await inOwnFolder(await findFolder(folder), files, job.title, job.version),
+    );
     store.addDownloads(
       job.key,
-      inOwnFolder(files, job.title, job.version),
+      placed,
       changes === null
         ? null
         : {
@@ -510,7 +514,7 @@ const make = Effect.gen(function* makeDownloads() {
         return yield* new Blocked({ file: null, problem: "unknown" });
       }
       if (store.downloads(job.key).length === 0) {
-        yield* listFiles(job);
+        yield* listFiles(job, folder);
       }
       const pending = store.downloads(job.key).filter(({ state }) => state === "pending");
       if (pending.length > 0) {
