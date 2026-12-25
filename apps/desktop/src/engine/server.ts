@@ -1,10 +1,10 @@
 import { Api } from "@tranzfer/contracts";
 import type { DesktopExchange } from "@tranzfer/contracts";
+import * as Arr from "effect/Array";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
-import * as Record from "effect/Record";
 import * as HttpClient from "effect/http/HttpClient";
 import * as HttpClientRequest from "effect/http/HttpClientRequest";
 import * as RpcClient from "effect/rpc/RpcClient";
@@ -45,12 +45,12 @@ export class Server extends Context.Service<Server>()("tranzfer/desktop/Server",
           }
           // Not the session_data cookie beside it: that one skips the server's
           // session lookup, so a revoked session would keep working from here.
-          const session = Record.findFirst(response.cookies.cookies, (_, name) =>
+          const session = Arr.findFirst(response.cookies.cookies, ({ name }) =>
             name.endsWith(".session_token"),
           );
           return yield* Option.match(session, {
             onNone: unreachable,
-            onSome: ([, { name, valueEncoded }]) => Effect.succeed(`${name}=${valueEncoded}`),
+            onSome: ({ name, valueEncoded }) => Effect.succeed(`${name}=${valueEncoded}`),
           });
         },
         Effect.catchTag("HttpClientError", unreachable),
