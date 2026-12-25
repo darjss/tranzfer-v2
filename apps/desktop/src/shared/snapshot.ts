@@ -1,4 +1,7 @@
+import { ConnectionId, RetentionDays } from "@tranzfer/contracts";
 import * as Schema from "effect/Schema";
+
+import { Draft, Job, JobAction } from "./transfers";
 
 /** Why the app is signed out, when it isn't simply that nobody signed in. */
 export const Notice = Schema.Literals([
@@ -35,7 +38,10 @@ export type Account = typeof Account.Type;
 /** Everything the window shows. Main sends a whole one on every change. */
 export const Snapshot = Schema.Struct({
   account: Account,
+  /** Picked and not sent yet. */
+  draft: Schema.NullOr(Draft),
   engine: Schema.Literals(["starting", "running", "restarting"]),
+  jobs: Schema.Array(Job),
   /** The server's host, when it isn't production. */
   server: Schema.NullOr(Schema.String),
   /** Null where this build can't register itself, such as a dev run. */
@@ -47,10 +53,16 @@ export type Snapshot = typeof Snapshot.Type;
 
 /** Everything the window can ask for. */
 export const Intent = Schema.TaggedUnion({
+  Act: { action: JobAction, key: Schema.Int },
   CancelSignIn: {},
+  /** Linux and Windows can't pick files and folders in one dialog. */
+  Choose: { what: Schema.Literals(["files", "folders"]) },
+  CopyLink: { key: Schema.Int },
+  DropDraft: {},
   Quit: {},
   /** The window has its listener on and wants the current snapshot. */
   Ready: {},
+  Send: { people: Schema.Array(ConnectionId), retentionDays: RetentionDays },
   SetStartAtLogin: { enabled: Schema.Boolean },
   SignIn: {},
   SignOut: {},

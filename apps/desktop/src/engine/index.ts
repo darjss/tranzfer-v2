@@ -11,17 +11,27 @@ import * as RpcSerialization from "effect/rpc/RpcSerialization";
 import * as RpcServer from "effect/rpc/RpcServer";
 
 import { EngineRpc, Unreachable } from "../shared/engine-rpc";
+import { JobStore } from "./job-store";
+import { Jobs } from "./jobs";
+import { Live } from "./live";
 import { LocalDatabase } from "./local-database";
 import { Server } from "./server";
+import { Session } from "./session";
+import { inspect } from "./source";
+import { Uploads } from "./uploads";
 
 // main/engine.ts passes these when it forks this process.
 const [origin = "", dataDir = "", version = ""] = process.argv.slice(2);
 
 const Handlers = EngineRpc.toLayer(
   Effect.gen(function* engineHandlers() {
+    const jobs = yield* Jobs;
     const local = yield* LocalDatabase;
     const server = yield* Server;
+    const current = yield* Session;
+    const uploads = yield* Uploads;
     return EngineRpc.of({
+      Act: ({ action, key }) => jobs.act(key, action),
       Exchange: (input) =>
         Effect.gen(function* exchange() {
           const session = yield* server.exchange(input);
@@ -29,14 +39,34 @@ const Handlers = EngineRpc.toLayer(
             .me(session)
             .pipe(Effect.catchTag("Unauthorized", () => Effect.fail(new Unreachable())));
           yield* local.remember(principal);
+          yield* current.begin(principal, session);
           return { principal, session };
         }),
+      GetLink: ({ key }) => Effect.map(jobs.link(key), (link) => link ?? null),
       Health: () => Effect.succeed({ schemaVersion: local.schemaVersion }),
+      Inspect: ({ paths }) =>
+        Effect.map(inspect(paths), ({ bytes, files, skipped, title }) => ({
+          bytes,
+          fileCount: files.length,
+          skipped,
+          title,
+        })),
+      ListPeople: () =>
+        current
+          .ask((api) => api.ListConnections())
+          .pipe(
+            Effect.map((connections) =>
+              connections.flatMap(({ email, id, name, status }) =>
+                status === "connected" ? [{ id, name: name ?? email }] : [],
+              ),
+            ),
+            Effect.orElseSucceed(() => null),
+          ),
       Restore: ({ session }) =>
         server.me(session).pipe(
           Effect.tap(local.remember),
           Effect.map((principal) => ({ online: true, principal })),
-          Effect.tapErrorTag("Unauthorized", () => local.forget),
+          Effect.tapErrorTag("Unauthorized", () => Effect.andThen(local.forget, current.end)),
           Effect.catchTag("Unreachable", (error) =>
             Effect.flatMap(
               local.account,
@@ -46,8 +76,17 @@ const Handlers = EngineRpc.toLayer(
               }),
             ),
           ),
+          Effect.tap(({ principal }) => current.begin(principal, session)),
         ),
-      SignOut: ({ session }) => Effect.andThen(server.signOut(session), local.forget),
+      Send: ({ paths, people, retentionDays }) =>
+        Effect.flatMap(
+          uploads.send(paths, people, retentionDays),
+          Option.match({ onNone: () => Effect.void, onSome: jobs.start }),
+        ),
+      SignOut: ({ session }) =>
+        server.signOut(session).pipe(Effect.andThen(local.forget), Effect.andThen(current.end)),
+      Wake: ({ fresh }) => jobs.wake(fresh),
+      Watch: () => jobs.status,
     });
   }),
 );
@@ -84,6 +123,9 @@ const MainProtocol = Layer.effect(
 
 const Engine = RpcServer.layer(EngineRpc).pipe(
   Layer.provide([Handlers, MainProtocol]),
+  Layer.provide(Jobs.layer),
+  Layer.provide(Uploads.layer),
+  Layer.provide([JobStore.layer, Live.layer, Session.layer]),
   Layer.provide([
     LocalDatabase.layer(join(dataDir, "engine.sqlite")),
     Server.layer(origin, version),

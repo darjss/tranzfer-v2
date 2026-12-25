@@ -11,8 +11,11 @@ import * as Schedule from "effect/Schedule";
 import * as Stream from "effect/Stream";
 
 import { SNAPSHOT } from "../shared/channels";
+import type { Job } from "../shared/transfers";
 import { AccountHolder } from "./account";
+import { announce, keepAwake, trayWords } from "./presence";
 import { startedHidden, startsAtLogin } from "./start-at-login";
+import { Transfers } from "./transfers";
 import { View } from "./view";
 import { createWindow } from "./window";
 
@@ -54,15 +57,36 @@ export class Shell extends Context.Service<
     Shell,
     Effect.gen(function* shell() {
       const account = yield* AccountHolder;
+      const transfers = yield* Transfers;
       const view = yield* View;
       const run = yield* FiberSet.makeRuntime();
       let quitting = false;
       let tray: Tray | undefined;
       let window: BrowserWindow | undefined;
+      let jobs: readonly Job[] = [];
+      let words = trayWords(jobs);
 
       app.on("before-quit", () => {
         quitting = true;
       });
+
+      // Linux desktops rarely show a tooltip, so the menu says it as well.
+      const describe = () => {
+        tray?.setToolTip(`Tranzfer: ${words}`);
+        tray?.setContextMenu(
+          Menu.buildFromTemplate([
+            { enabled: false, label: words },
+            { click: () => run(open), label: "Open Tranzfer" },
+            { type: "separator" },
+            {
+              click: () => {
+                app.quit();
+              },
+              label: "Quit Tranzfer",
+            },
+          ]),
+        );
+      };
 
       // The icon exists only while something draws it. One made before the
       // desktop's tray is up never appears, so it is made again later.
@@ -70,20 +94,8 @@ export class Shell extends Context.Service<
         const drawn = yield* trayHost;
         if (drawn && tray === undefined) {
           tray = new Tray(trayImage);
-          tray.setToolTip("Tranzfer");
-          tray.setContextMenu(
-            Menu.buildFromTemplate([
-              { click: () => run(open), label: "Open Tranzfer" },
-              { type: "separator" },
-              {
-                click: () => {
-                  app.quit();
-                },
-                label: "Quit Tranzfer",
-              },
-            ]),
-          );
           tray.on("click", () => run(open));
+          describe();
         } else if (!drawn && tray !== undefined) {
           tray.destroy();
           tray = undefined;
@@ -122,7 +134,7 @@ export class Shell extends Context.Service<
         created.on("closed", () => {
           window = undefined;
         });
-        created.on("focus", () => run(account.recheck));
+        created.on("focus", () => run(Effect.andThen(account.recheck, transfers.wake(false))));
         // A crashed page can't recover itself; the next open makes a new one.
         created.webContents.on("render-process-gone", () => {
           created.destroy();
@@ -146,7 +158,19 @@ export class Shell extends Context.Service<
       app.on("window-all-closed", () => undefined);
       powerMonitor.on("resume", () => run(account.recheck));
 
-      yield* Stream.runForEach(view.changes, () => push).pipe(Effect.forkScoped);
+      yield* Stream.runForEach(view.changes, (snapshot) => {
+        if (snapshot.jobs !== jobs) {
+          announce(jobs, snapshot.jobs, () => run(open));
+          keepAwake(snapshot.jobs);
+          jobs = snapshot.jobs;
+          // Rebuilding an open menu closes it, so only when the words change.
+          if (words !== trayWords(jobs)) {
+            words = trayWords(jobs);
+            describe();
+          }
+        }
+        return push;
+      }).pipe(Effect.forkScoped);
       yield* view.update({ startAtLogin: yield* startsAtLogin });
 
       if (startedHidden()) {

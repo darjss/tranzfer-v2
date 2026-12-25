@@ -1,0 +1,209 @@
+import { createHash } from "node:crypto";
+import { open, readdir, stat } from "node:fs/promises";
+import type { FileHandle } from "node:fs/promises";
+import { basename, join, resolve } from "node:path";
+
+import { checkFiles, maxFiles, TransferId } from "@tranzfer/contracts";
+import type { DeliveryRefused } from "@tranzfer/contracts";
+import { deliveryTitle, deviceFailed, fingerprint, isSkipped } from "@tranzfer/upload-core";
+import type { FileSource } from "@tranzfer/upload-core";
+import * as Effect from "effect/Effect";
+import * as Schema from "effect/Schema";
+
+import { CannotSend } from "../shared/transfers";
+import type { Problem } from "../shared/transfers";
+import type { NewUploadFile } from "./job-store";
+import { Blocked, Stalled } from "./trouble";
+
+// The person's own files. Everything here opens them for reading only.
+
+const CHUNK = 1024 * 1024;
+
+const isMissing = Schema.is(Schema.Struct({ code: Schema.Literals(["ENOENT", "ENOTDIR"]) }));
+
+const readFully = async (handle: FileHandle, start: number, end: number) => {
+  const bytes = new Uint8Array(end - start);
+  let filled = 0;
+  while (filled < bytes.length) {
+    const { bytesRead } = await handle.read(bytes, filled, bytes.length - filled, start + filled);
+    if (bytesRead === 0) {
+      throw new Error("The file ended early");
+    }
+    filled += bytesRead;
+  }
+  return bytes.buffer;
+};
+
+const NS_PER_MS = 1_000_000n;
+
+// One look at the file, so its parts can't disagree. The stamp changes when
+// anything touches the file, the change time included.
+const look = async (handle: FileHandle) => {
+  const { ctimeNs, ino, mtimeNs, size } = await handle.stat({ bigint: true });
+  return {
+    modifiedAt: Math.max(Number(mtimeNs / NS_PER_MS), 0),
+    size: Number(size),
+    stamp: [ino, size, mtimeNs, ctimeNs].join(":"),
+  };
+};
+
+/** A source file held open, as upload-core reads it, with its identity when it was opened. */
+export const openSource = Effect.fn("Source.open")(
+  function* openSource(path: string) {
+    const handle = yield* Effect.acquireRelease(
+      Effect.tryPromise({ catch: deviceFailed, try: async () => await open(path, "r") }),
+      (held) =>
+        Effect.ignore(
+          Effect.tryPromise({ catch: deviceFailed, try: async () => await held.close() }),
+          { log: true },
+        ),
+    );
+    const { modifiedAt, size, stamp } = yield* Effect.tryPromise({
+      catch: deviceFailed,
+      try: async () => await look(handle),
+    });
+    const file: FileSource = {
+      size,
+      slice: (start, end) => ({ arrayBuffer: async () => await readFully(handle, start, end) }),
+    };
+    return {
+      file,
+      modifiedAt,
+      stamp,
+      untouched: async () => (await look(handle)).stamp === stamp,
+    };
+  },
+  // The error's message has the path in it, and paths stay out of logs.
+  Effect.mapError(({ cause }): Problem => (isMissing(cause) ? "missing" : "unreadable")),
+);
+export type Source = Effect.Success<ReturnType<typeof openSource>>;
+
+/**
+ * Bytes `start` to `end` as a request body, one chunk in memory at a time. The
+ * last chunk leaves only if nothing touched the file since it was opened, so
+ * storage never completes a request that mixes two versions of it.
+ */
+export const bodyOf = (
+  source: Source,
+  path: string,
+  range: { readonly end: number; readonly start: number },
+  onRead: (bytes: number) => void,
+) => {
+  const md5 = createHash("md5");
+  let at = range.start;
+  let trouble: Blocked | Stalled | undefined;
+  const stream = new ReadableStream<Uint8Array>(
+    {
+      pull: async (controller) => {
+        if (at >= range.end) {
+          controller.close();
+          return;
+        }
+        // The adapter edge: a throw here is all fetch hears, and it can't say
+        // whether the disk or the network failed.
+        try {
+          const bytes = new Uint8Array(
+            await source.file.slice(at, Math.min(at + CHUNK, range.end)).arrayBuffer(),
+          );
+          at += bytes.byteLength;
+          if (at >= range.end && !(await source.untouched())) {
+            // The next attempt looks at the file again and says what changed.
+            trouble = new Stalled({ reason: "busy" });
+            throw trouble;
+          }
+          md5.update(bytes);
+          onRead(bytes.byteLength);
+          controller.enqueue(bytes);
+        } catch (error) {
+          trouble ??= new Blocked({ file: path, problem: "unreadable" });
+          throw error;
+        }
+      },
+    },
+    { highWaterMark: 0 },
+  );
+  return { md5, stream, trouble: () => trouble };
+};
+
+interface Found {
+  readonly bytes: number;
+  readonly files: { readonly path: string; readonly source: string }[];
+  readonly skipped: number;
+}
+
+/** Every file under the picked paths. A folder keeps its own name in front. */
+const find = async (paths: readonly string[]): Promise<Found> => {
+  const files: Found["files"] = [];
+  let bytes = 0;
+  let skipped = 0;
+  const visit = async (folder: string, inside: string) => {
+    for (const entry of await readdir(folder, { withFileTypes: true })) {
+      const source = join(folder, entry.name);
+      const path = `${inside}/${entry.name}`;
+      // One over the cap is enough to refuse, however big the folder is.
+      if (files.length > maxFiles) {
+        return;
+      }
+      if (isSkipped(entry.name)) {
+        continue;
+      }
+      if (entry.isDirectory()) {
+        await visit(source, path);
+      } else if (entry.isFile()) {
+        files.push({ path, source });
+        bytes += (await stat(source)).size;
+      } else {
+        // A link can lead anywhere, back up this tree included.
+        skipped += 1;
+      }
+    }
+  };
+  for (const picked of paths) {
+    const source = resolve(picked);
+    const details = await stat(source);
+    if (details.isDirectory()) {
+      await visit(source, basename(source));
+    } else if (details.isFile()) {
+      files.push({ path: basename(source), source });
+      bytes += details.size;
+    } else {
+      skipped += 1;
+    }
+  }
+  return { bytes, files, skipped };
+};
+
+/** What the picked paths would send, or why they can't be. */
+export const inspect = Effect.fn("Source.inspect")(function* inspect(paths: readonly string[]) {
+  const found = yield* Effect.tryPromise({
+    catch: () => new CannotSend({ reason: "unreadable" }),
+    try: async () => await find(paths),
+  });
+  if (found.files.length === 0) {
+    return yield* new CannotSend({ reason: "empty" });
+  }
+  const checked: Effect.Effect<void, DeliveryRefused> = checkFiles(found.files);
+  yield* Effect.mapError(checked, ({ reason }) => new CannotSend({ reason }));
+  return { ...found, title: deliveryTitle(found.files) };
+});
+
+/** Fixes a file's identity and picks its transfer id. */
+export const identify = ({ path, source }: Found["files"][number]) =>
+  Effect.gen(function* identify() {
+    const opened = yield* openSource(source);
+    const print = yield* fingerprint(opened.file);
+    if (!(yield* Effect.tryPromise({ catch: deviceFailed, try: opened.untouched }))) {
+      return yield* new CannotSend({ reason: "unreadable" });
+    }
+    return {
+      fingerprint: print,
+      id: TransferId.make(crypto.randomUUID()),
+      modifiedAt: opened.modifiedAt,
+      path,
+      size: opened.file.size,
+      source,
+    } satisfies NewUploadFile;
+  }).pipe(
+    Effect.scoped,
+    Effect.mapError(() => new CannotSend({ reason: "unreadable" })),
+  );

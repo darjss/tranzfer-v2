@@ -337,6 +337,9 @@ importers:
       '@tranzfer/theme':
         specifier: workspace:*
         version: link:../../packages/theme
+      '@tranzfer/upload-core':
+        specifier: workspace:*
+        version: link:../../packages/upload-core
       '@types/node':
         specifier: 'catalog:'
         version: 26.6.12

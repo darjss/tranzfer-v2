@@ -35,6 +35,8 @@ export class Server extends Context.Service<Server>()("tranzfer/desktop/Server",
     const auth = (path: string) => HttpClientRequest.post(`${origin}/api/auth/${path}`);
 
     return {
+      /** Every call needs the session; `Session.ask` adds it. */
+      api,
       exchange: Effect.fn("Server.exchange")(
         function* exchange(input: DesktopExchange) {
           const response = yield* http.execute(
