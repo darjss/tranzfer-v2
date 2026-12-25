@@ -1,4 +1,4 @@
-import { createSignal, onCleanup, Show } from "solid-js";
+import { createSignal, For, onCleanup, Show } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import { css, cx } from "styled-system/css";
 
@@ -20,6 +20,7 @@ import { passwordLength } from "@tranzfer/contracts";
 import type { Delivery, DeliveryId } from "@tranzfer/contracts";
 
 import { Button } from "../ui/Button";
+import { recipientWords } from "./format";
 import type { Kind } from "./format";
 
 type Tone = "amber" | "blue" | "mut" | "ok" | "rust";
@@ -282,6 +283,31 @@ export const sheetBlock = css({
   py: "6",
 });
 export const sheetHeading = css({ fontWeight: "semibold", textStyle: "sm" });
+
+/** The people a delivery was sent to, and how far each has come. */
+export const Recipients = (props: { recipients: Delivery["recipients"] }) => (
+  <ul class={css({ display: "grid", gap: "1", listStyle: "none", mt: "2", textStyle: "sm" })}>
+    <For each={props.recipients}>
+      {(person) => (
+        <li
+          class={css({
+            display: "flex",
+            flexWrap: "wrap",
+            gap: "[2px 12px]",
+            justifyContent: "space-between",
+          })}
+        >
+          <span class={css({ overflowWrap: "anywhere" })} title={person.email}>
+            {person.name}
+          </span>
+          <span class={person.status === "received" ? toneText.ok : toneText.mut}>
+            {recipientWords[person.status]}
+          </span>
+        </li>
+      )}
+    </For>
+  </ul>
+);
 
 export const fieldLabel = css({ color: "mut", display: "grid", fontSize: "13", gap: "1" });
 export const field = css({

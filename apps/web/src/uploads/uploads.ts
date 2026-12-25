@@ -2,7 +2,13 @@ import AwsS3 from "@uppy/aws-s3";
 import { Uppy } from "@uppy/core";
 import type { Body } from "@uppy/core/utils";
 import { checkFiles, DeliveryId, isSinglePut, partSize, TransferId } from "@tranzfer/contracts";
-import type { Delivery, LinkToken, NewFile, RetentionDays } from "@tranzfer/contracts";
+import type {
+  ConnectionId,
+  Delivery,
+  LinkToken,
+  NewFile,
+  RetentionDays,
+} from "@tranzfer/contracts";
 import * as Context from "effect/Context";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
@@ -437,10 +443,12 @@ const make = Effect.gen(function* makeUploads() {
   const send = Effect.fn("Uploads.send")(function* send(
     files: readonly ChosenFile[],
     retentionDays: RetentionDays,
+    recipients: readonly ConnectionId[],
   ) {
     return yield* place(
       files,
-      (draft) => api.CreateDelivery({ ...draft, retentionDays, title: deliveryTitle(files) }),
+      (draft) =>
+        api.CreateDelivery({ ...draft, recipients, retentionDays, title: deliveryTitle(files) }),
       { "delivery.retention_days": retentionDays },
     );
   });

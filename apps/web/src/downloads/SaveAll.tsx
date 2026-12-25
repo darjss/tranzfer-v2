@@ -1,4 +1,3 @@
-import type { LinkAccess, SharedDelivery } from "@tranzfer/contracts";
 import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
@@ -18,7 +17,7 @@ import { Progress } from "../dashboard/parts";
 import { button } from "../ui/Button";
 import Confetti from "../ui/Confetti";
 import { saveFolder } from "./save-folder";
-import type { Folder, SaveStopped } from "./save-folder";
+import type { Folder, SaveAccess, SaveStopped } from "./save-folder";
 
 const note = css({ color: "mut", mt: "2.5", textStyle: "sm" });
 const mono = css({ fontFamily: "mono", fontSize: "13", fontVariantNumeric: "tabular-nums" });
@@ -40,7 +39,10 @@ const stoppedWords = (error: ApiError | SaveStopped) =>
   );
 
 /** Saves every file into one picked folder, subfolders included. Chromium only. */
-export const SaveAll = (props: { access: LinkAccess; delivery: SharedDelivery }) => {
+export const SaveAll = (props: {
+  access: SaveAccess;
+  delivery: { readonly files: readonly { readonly size: number }[] };
+}) => {
   const runtime = useContext(RuntimeContext);
   const total = () => props.delivery.files.reduce((sum, file) => sum + file.size, 0);
   const [status, setStatus] = createSignal<"done" | "idle" | "saving">("idle");
@@ -101,7 +103,7 @@ export const SaveAll = (props: { access: LinkAccess; delivery: SharedDelivery })
         when={window.showDirectoryPicker}
         fallback={
           <p class={css({ color: "mut", textStyle: "sm" })}>
-            This browser can't save a whole folder. Open this link in Chrome or Edge to download
+            This browser can't save a whole folder. Open this page in Chrome or Edge to download
             everything at once, folders included.
           </p>
         }
@@ -164,7 +166,10 @@ export const SaveAll = (props: { access: LinkAccess; delivery: SharedDelivery })
                 role="status"
               >
                 <PhCheckCircleBold aria-hidden="true" class={css({ boxSize: "4" })} />
-                All {files(props.delivery.files.length)} are in {progress.folder}.
+                {props.delivery.files.length === 1
+                  ? "The file is"
+                  : `All ${files(props.delivery.files.length)} are`}{" "}
+                in {progress.folder}.
               </p>
             </div>
           </>

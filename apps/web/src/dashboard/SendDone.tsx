@@ -13,7 +13,15 @@ import { Button, button } from "../ui/Button";
 import type { Finished } from "./deliveries";
 import { bytes, emailSummary, emailWords, files, totalSize, untilDate } from "./format";
 import type { Emailed } from "./format";
-import { CopyLink, createCopy, field, fieldLabel, LinkPassword } from "./parts";
+import {
+  CopyLink,
+  createCopy,
+  field,
+  fieldLabel,
+  LinkPassword,
+  Recipients,
+  sheetHeading,
+} from "./parts";
 import "./dashboard.css";
 
 type SetPassword = (deliveryId: DeliveryId, password: string | null) => Promise<string | undefined>;
@@ -424,6 +432,13 @@ export function SendDone(props: {
           )}
         </Show>
       </div>
+
+      <Show when={props.delivery.recipients.length > 0}>
+        <div class={css({ maxW: "[460px]" })}>
+          <h3 class={sheetHeading}>In the inbox of</h3>
+          <Recipients recipients={props.delivery.recipients} />
+        </div>
+      </Show>
 
       <div class={css({ alignItems: "center", display: "flex", flexWrap: "wrap", gap: "2.5" })}>
         <CopyLink link={props.delivery.link} variant="fill" />

@@ -1,10 +1,17 @@
 import { basename } from "@tranzfer/contracts";
-import type { LinkAccess, SharedFile } from "@tranzfer/contracts";
+import type {
+  DeliveryId,
+  DownloadEvent,
+  InboxFile,
+  LinkAccess,
+  SharedFile,
+} from "@tranzfer/contracts";
 import * as Data from "effect/Data";
 import * as Effect from "effect/Effect";
 import * as Predicate from "effect/Predicate";
 
 import { ApiClient } from "../api/client";
+import type { ApiError } from "../api/errors";
 import {
   MAX_TRANSPORT_RETRIES,
   retryTransport,
@@ -97,8 +104,8 @@ const makeFolders = Effect.fn("SaveFolder.folders")(function* makeFolders(
  */
 const writeFile = Effect.fn("SaveFolder.write")(function* writeFile(
   target: SavedFile,
-  file: SharedFile,
-  url: string,
+  file: { readonly path: string; readonly size: number },
+  sign: Effect.Effect<string, ApiError>,
   onDisk: (bytes: number) => void,
 ) {
   let have = (yield* disk(file.path, async () => await target.getFile())).size;
@@ -107,6 +114,7 @@ const writeFile = Effect.fn("SaveFolder.write")(function* writeFile(
     return have;
   }
   const resume = have > 0 && have < file.size;
+  const url = yield* sign;
   const response = yield* network(
     file.path,
     async (signal) =>
@@ -114,7 +122,7 @@ const writeFile = Effect.fn("SaveFolder.write")(function* writeFile(
   );
   if (response.status !== 200 && !(resume && response.status === 206)) {
     // An expired signature (403) or a purged object (404) included: the retry
-    // re-opens the link, which signs fresh URLs or says why it can't.
+    // signs a fresh URL or says why it can't.
     return yield* new SaveStopped({
       cause: new Error(`Storage answered ${response.status}`),
       path: file.path,
@@ -204,20 +212,27 @@ const writeFile = Effect.fn("SaveFolder.write")(function* writeFile(
   );
 });
 
+// A signing limit clears within its window, like in retryTransport.
 const isTransient = (error: { readonly _tag: string }) =>
   Predicate.isTagged(error, "RpcClientError") ||
+  Predicate.isTagged(error, "RateLimited") ||
   (error instanceof SaveStopped && error.reason === "network");
 
-/**
- * Saves every file of a shared delivery into a picked folder, recreating its
- * subfolders. Picking the same folder again after a reload carries on.
- */
-export const saveFolder = Effect.fn("SaveFolder.save")(function* saveFolder(
-  root: Folder,
-  link: LinkAccess,
-  report: (progress: { bytes: number; current: string; files: number }) => void,
-) {
-  const api = yield* ApiClient;
+/** A shared link, or a delivery in the signed-in person's inbox. */
+export type SaveAccess = LinkAccess | { readonly deliveryId: DeliveryId };
+
+interface Source<File> {
+  readonly files: Effect.Effect<readonly File[], ApiError>;
+  /** Runs after a failed attempt, before the next one. */
+  readonly renew: Effect.Effect<unknown, ApiError>;
+  readonly report: (file: File, event: DownloadEvent) => Effect.Effect<void, ApiError>;
+  /** A URL to start an attempt with. */
+  readonly sign: (file: File) => Effect.Effect<string, ApiError>;
+}
+
+// Opening a link signs every file at once, so all attempts share those URLs
+// until one fails.
+const fromLink = (api: ApiClient["Service"], link: LinkAccess): Source<SharedFile> => {
   const urls = new Map<string, string>();
   const open = api.OpenLink(link).pipe(
     Effect.map(({ files }) => {
@@ -227,7 +242,30 @@ export const saveFolder = Effect.fn("SaveFolder.save")(function* saveFolder(
       return files;
     }),
   );
-  const files = yield* retryTransport(open);
+  return {
+    files: open,
+    renew: open,
+    report: ({ path }, event) => api.ReportDownload({ event, path, ...link }),
+    sign: (file) => Effect.sync(() => urls.get(file.path) ?? file.url),
+  };
+};
+
+// The inbox signs one file at a time, so every attempt gets a fresh URL.
+const fromInbox = (api: ApiClient["Service"], deliveryId: DeliveryId): Source<InboxFile> => ({
+  files: api.ListInboxFiles({ deliveryId }),
+  renew: Effect.void,
+  report: ({ id }, event) => api.ReportInboxDownload({ event, transferId: id }),
+  sign: ({ id }) => Effect.map(api.SignInboxDownload({ transferId: id }), ({ url }) => url),
+});
+
+const saveFrom = Effect.fn("SaveFolder.save")(function* saveFrom<
+  File extends { readonly path: string; readonly size: number },
+>(
+  root: Folder,
+  source: Source<File>,
+  report: (progress: { bytes: number; current: string; files: number }) => void,
+) {
+  const files = yield* retryTransport(source.files);
   const folders = yield* makeFolders(
     root,
     files.map((file) => file.path),
@@ -244,15 +282,13 @@ export const saveFolder = Effect.fn("SaveFolder.save")(function* saveFolder(
 
   // Tells the sender, and never holds the save up: a lost report only leaves
   // the sender's count low, and picking the same folder again reports it anew.
-  const tell = (path: string, event: "saved" | "started") =>
-    api
-      .ReportDownload({ event, path, ...link })
-      .pipe(Effect.ignore({ log: true }), Effect.forkDetach);
+  const tell = (file: File, event: DownloadEvent) =>
+    source.report(file, event).pipe(Effect.ignore({ log: true }), Effect.forkDetach);
 
-  const saveOne = Effect.fn("SaveFolder.file")(function* saveOne(file: SharedFile) {
+  const saveOne = Effect.fn("SaveFolder.file")(function* saveOne(file: File) {
     progress.current = file.path;
     show(true);
-    yield* tell(file.path, "started");
+    yield* tell(file, "started");
     const folder = folders.get(parent(file.path)) ?? root;
     const target = yield* disk(
       file.path,
@@ -264,11 +300,9 @@ export const saveFolder = Effect.fn("SaveFolder.save")(function* saveFolder(
       counted = bytes;
       show(false);
     };
-    yield* Effect.suspend(() =>
-      writeFile(target, file, urls.get(file.path) ?? file.url, onDisk),
-    ).pipe(
+    yield* writeFile(target, file, source.sign(file), onDisk).pipe(
       Effect.tapError((error) =>
-        isTransient(error) ? untilOnline.pipe(Effect.andThen(open)) : Effect.void,
+        isTransient(error) ? untilOnline.pipe(Effect.andThen(source.renew)) : Effect.void,
       ),
       Effect.retry({
         schedule: transportSchedule,
@@ -276,10 +310,25 @@ export const saveFolder = Effect.fn("SaveFolder.save")(function* saveFolder(
         while: isTransient,
       }),
     );
-    yield* tell(file.path, "saved");
+    yield* tell(file, "saved");
     progress.files += 1;
     show(true);
   });
 
   yield* Effect.all(files.map(saveOne), { concurrency: PARALLEL_FILES, discard: true });
 });
+
+/**
+ * Saves every file of a delivery into a picked folder, recreating its
+ * subfolders. Picking the same folder again after a reload carries on.
+ */
+export const saveFolder = (
+  root: Folder,
+  access: SaveAccess,
+  report: (progress: { bytes: number; current: string; files: number }) => void,
+) =>
+  ApiClient.use((api) =>
+    "deliveryId" in access
+      ? saveFrom(root, fromInbox(api, access.deliveryId), report)
+      : saveFrom(root, fromLink(api, access), report),
+  );

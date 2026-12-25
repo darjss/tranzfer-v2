@@ -14,6 +14,7 @@ import {
   kindText,
   LinkPassword,
   Progress,
+  Recipients,
   sheetBlock,
   sheetHeading,
 } from "./parts";
@@ -162,6 +163,13 @@ function Details(props: {
           </div>
         </Show>
       </section>
+
+      <Show when={props.delivery.recipients.length > 0}>
+        <section class={sheetBlock}>
+          <h3 class={sheetHeading}>Sent to</h3>
+          <Recipients recipients={props.delivery.recipients} />
+        </section>
+      </Show>
 
       <DeliveryFiles transfers={props.delivery.transfers} />
 

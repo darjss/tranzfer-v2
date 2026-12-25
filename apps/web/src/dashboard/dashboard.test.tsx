@@ -586,10 +586,13 @@ describe("dashboard reactivity", () => {
             dragging={false}
             pickFiles={noop}
             pickFolder={noop}
+            people={[]}
             problems={[]}
+            recipients={[]}
             retention={3}
             sending={false}
             setRetention={noop}
+            toggleRecipient={noop}
             upgrade={noop}
           />
         </>
@@ -652,10 +655,13 @@ describe("dashboard reactivity", () => {
             dragging={false}
             pickFiles={noop}
             pickFolder={noop}
+            people={[]}
             problems={[]}
+            recipients={[]}
             retention={3}
             sending={false}
             setRetention={noop}
+            toggleRecipient={noop}
             upgrade={noop}
           />
           <Show when={landed()}>
@@ -932,6 +938,7 @@ describe("dashboard reactivity", () => {
     await state?.send(
       [{ file: new File([new Uint8Array(5 * MB)], "cut.mov"), path: "cut.mov" }],
       3,
+      [],
     );
     flush();
     const [transfer] = server[0]?.transfers ?? [];
@@ -1060,6 +1067,7 @@ describe("dashboard reactivity", () => {
     await state?.send(
       [{ file: new File([new Uint8Array(5 * MB)], "cut.mov"), path: "cut.mov" }],
       3,
+      [],
     );
     flush();
     const [open] = server;

@@ -1,5 +1,5 @@
 import { emailHeld, emailLost } from "@tranzfer/contracts";
-import type { Delivery, DeliveryEmail, Transfer } from "@tranzfer/contracts";
+import type { Delivery, DeliveryEmail, RecipientStatus, Transfer } from "@tranzfer/contracts";
 import * as Data from "effect/Data";
 import * as Match from "effect/Match";
 
@@ -68,6 +68,17 @@ export const openedWords = (delivery: Delivery) =>
   delivery.lastOpenedAt === null
     ? "Not opened yet"
     : `Opened ${delivery.openCount === 1 ? "once" : `${delivery.openCount} times`}, last ${when(delivery.lastOpenedAt)}`;
+
+/**
+ * What the sender can honestly say about each person they sent it to.
+ * Disconnected covers a removal and a block alike.
+ */
+export const recipientWords: Record<RecipientStatus, string> = {
+  disconnected: "No longer connected",
+  downloading: "Downloading",
+  notOpened: "Not opened yet",
+  received: "Received",
+};
 
 /** An email this page asked for, with the address it typed. The server keeps none. */
 export interface Emailed extends DeliveryEmail {

@@ -1,5 +1,5 @@
-import { PaidPlanId, plans, RetentionDays } from "@tranzfer/contracts";
-import type { BillingSummary } from "@tranzfer/contracts";
+import { maxRecipients, PaidPlanId, plans, RetentionDays } from "@tranzfer/contracts";
+import type { BillingSummary, Connection, ConnectionId } from "@tranzfer/contracts";
 import { For, Show } from "solid-js";
 import { css, cx } from "styled-system/css";
 
@@ -35,10 +35,14 @@ export function SendCard(props: {
   dragging: boolean;
   pickFiles: () => void;
   pickFolder: () => void;
+  /** Who can be sent to: the people this account is connected to. */
+  people: readonly Connection[];
   problems: readonly string[];
+  recipients: readonly ConnectionId[];
   retention: RetentionDays;
   sending: boolean;
   setRetention: (days: RetentionDays) => void;
+  toggleRecipient: (connectionId: ConnectionId) => void;
   upgrade: (plan: PaidPlanId) => void;
 }) {
   return (
@@ -209,6 +213,61 @@ export function SendCard(props: {
               </For>
             </fieldset>
           </header>
+
+          <Show when={props.people.length > 0}>
+            <fieldset class={css({ mb: "4" })}>
+              <legend class={css({ color: "mut", mb: "2", textStyle: "sm" })}>
+                Send straight to someone's inbox, or pick nobody and share the link.
+              </legend>
+              <div class={css({ display: "flex", flexWrap: "wrap", gap: "2" })}>
+                <For each={props.people}>
+                  {(person) => {
+                    const picked = () => props.recipients.includes(person.id);
+                    const full = () => !picked() && props.recipients.length >= maxRecipients;
+                    return (
+                      <label
+                        class={cx(
+                          css({
+                            "&:has(:focus-visible)": {
+                              outline: "[2px solid var(--colors-blue)]",
+                              outlineOffset: "[1px]",
+                            },
+                            borderRadius: "full",
+                            cursor: "pointer",
+                            fontSize: "13",
+                            maxW: "full",
+                            px: "3",
+                            py: "1.5",
+                            transitionDuration: "fast",
+                            transitionProperty: "[background-color,color]",
+                            truncate: true,
+                          }),
+                          picked()
+                            ? css({ bg: "ink", color: "paper" })
+                            : css({ _hover: { color: "ink" }, bg: "ink/6", color: "mut" }),
+                          full() && css({ cursor: "not-allowed", opacity: 0.5 }),
+                        )}
+                        title={full() ? `Up to ${maxRecipients} people at a time` : person.email}
+                      >
+                        <input
+                          checked={picked()}
+                          class={css({ srOnly: true })}
+                          disabled={full() || props.sending}
+                          name="recipient"
+                          onChange={() => {
+                            props.toggleRecipient(person.id);
+                          }}
+                          type="checkbox"
+                          value={person.id}
+                        />
+                        {person.name ?? person.email}
+                      </label>
+                    );
+                  }}
+                </For>
+              </div>
+            </fieldset>
+          </Show>
 
           <div
             class={cx(
