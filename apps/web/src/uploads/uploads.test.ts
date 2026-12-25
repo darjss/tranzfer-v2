@@ -11,6 +11,7 @@ import {
   UploadRequest,
 } from "@tranzfer/contracts";
 import {
+  deliveryTitle,
   fingerprint,
   isTransientUploadError,
   matchesObject,
@@ -32,7 +33,7 @@ import { RpcClientDefect, RpcClientError } from "effect/rpc/RpcClientError";
 import { appError } from "../api/errors";
 import { retryTransport } from "../api/retry";
 import { makeUploadSpans } from "./spans";
-import { chosenFiles, deliveryTitle } from "./files";
+import { chosenFiles } from "./files";
 import { toUploadRequest } from "./transport";
 
 const file = (name: string, relativePath = "") =>

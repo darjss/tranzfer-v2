@@ -1,7 +1,15 @@
-import { DesktopExchange, Principal, Unauthorized } from "@tranzfer/contracts";
+import {
+  DeliveryId,
+  DesktopExchange,
+  Principal,
+  RetentionDays,
+  Unauthorized,
+} from "@tranzfer/contracts";
 import * as Schema from "effect/Schema";
 import * as Rpc from "effect/rpc/Rpc";
 import * as RpcGroup from "effect/rpc/RpcGroup";
+
+import { CannotSend, EngineStatus, JobAction, Person, Picked } from "./transfers";
 
 /** The server turned the one-time code down. */
 export class SignInRefused extends Schema.TaggedError<
@@ -15,8 +23,9 @@ export class Unreachable extends Schema.TaggedError<
   { readonly brand: unique symbol }
 >()("Unreachable", {}) {}
 
-// The session cookie, `name=value`. Main keeps it and hands it over per call,
-// so an engine that restarts has nothing to recover.
+// The session cookie, `name=value`. Main keeps it; the engine holds the one it
+// was last handed, in memory only. After a restart it has none and says so
+// (`EngineStatus.signedIn`), and main restores it again.
 const Session = Schema.String;
 
 /** What main asks the engine process. Both ends decode with these schemas. */
@@ -35,4 +44,43 @@ export class EngineRpc extends RpcGroup.make(
   }),
   // Succeeds only once the server has revoked the session.
   Rpc.make("SignOut", { error: Unreachable, payload: Schema.Struct({ session: Session }) }),
+  // How every job stands, now and after each change.
+  Rpc.make("Watch", { stream: true, success: EngineStatus }),
+  // What picked files and folders would send. Nothing is stored or sent.
+  Rpc.make("Inspect", {
+    error: CannotSend,
+    payload: Schema.Struct({ paths: Schema.Array(Schema.String) }),
+    success: Picked,
+  }),
+  // Null when Tranzfer couldn't be asked.
+  Rpc.make("ListPeople", { success: Schema.NullOr(Schema.Array(Person)) }),
+  // Stores the job and starts it. It is safe from here on, online or not.
+  Rpc.make("Send", {
+    error: CannotSend,
+    payload: Schema.Struct({
+      paths: Schema.Array(Schema.String),
+      people: Schema.Array(Person),
+      retentionDays: RetentionDays,
+    }),
+  }),
+  // Stores a download of a delivery in the inbox and starts it.
+  Rpc.make("Download", {
+    payload: Schema.Struct({ delivery: DeliveryId, folder: Schema.String }),
+  }),
+  // What the file manager should point at. Null when nothing of it is there.
+  Rpc.make("Where", {
+    payload: Schema.Struct({ key: Schema.Int }),
+    success: Schema.NullOr(Schema.String),
+  }),
+  Rpc.make("Act", { payload: Schema.Struct({ action: JobAction, key: Schema.Int }) }),
+  // The link of an upload, once the server made it.
+  Rpc.make("GetLink", {
+    payload: Schema.Struct({ key: Schema.Int }),
+    success: Schema.NullOr(Schema.String),
+  }),
+  // Whether somebody is looking at the window, which polls the inbox more often.
+  Rpc.make("Attend", { payload: Schema.Struct({ active: Schema.Boolean }) }),
+  // Looks again at once, at the jobs and the inbox. `fresh` after a sleep or a network change, when the
+  // connections that are open may be dead.
+  Rpc.make("Wake", { payload: Schema.Struct({ fresh: Schema.Boolean }) }),
 ) {}

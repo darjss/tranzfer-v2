@@ -1,58 +1,24 @@
-import type { JSX } from "@solidjs/web";
-import { Match, Show, Switch } from "solid-js";
+import { createSignal, Match, Show, Switch } from "solid-js";
 import type { ParentProps } from "solid-js";
-import { css, cva } from "styled-system/css";
+import { css } from "styled-system/css";
 
 import { Account, Intent } from "../shared/snapshot";
 import type { Notice, Snapshot } from "../shared/snapshot";
+import { Button } from "./Button";
+import { Inbox } from "./Inbox";
+import { Jobs } from "./Jobs";
 import { Mark } from "./Mark";
+import { Send } from "./Send";
 
 const notices: Record<Notice, string> = {
   browser: "We couldn't open your browser. Try again.",
   cancelled: "You cancelled the sign-in. Nothing was allowed.",
-  expired: "Your sign-in expired. Sign in again to continue.",
+  expired: "Your sign-in expired. Sign in again, and your transfers continue where they were.",
   listener: "This computer didn't let the app wait for your browser. Try again.",
   refused: "That sign-in took too long or was already used. Try again.",
   timedOut: "Nobody finished the sign-in in the browser. Try again.",
   unreachable: "We couldn't reach Tranzfer. Check your connection and try again.",
 };
-
-const button = cva({
-  base: {
-    _active: { translate: "[0 1px]" },
-    _disabled: { opacity: 0.5, pointerEvents: "none" },
-    borderRadius: "xl",
-    fontSize: "15",
-    fontWeight: "semibold",
-    px: "5",
-    py: "2.5",
-  },
-  variants: {
-    look: {
-      fill: { _hover: { bg: "blue/90" }, bg: "blue", color: "white" },
-      outline: { _hover: { bg: "white" }, bg: "panel", color: "ink", shadow: "ring" },
-      quiet: { _hover: { color: "ink" }, color: "mut", fontSize: "13", px: "0", py: "1" },
-    },
-  },
-});
-
-const Button = (props: {
-  children: JSX.Element;
-  disabled?: boolean;
-  look: "fill" | "outline" | "quiet";
-  onClick: () => void;
-}) => (
-  <button
-    class={button({ look: props.look })}
-    disabled={props.disabled}
-    onClick={() => {
-      props.onClick();
-    }}
-    type="button"
-  >
-    {props.children}
-  </button>
-);
 
 const heading = css({
   fontSize: "26",
@@ -62,7 +28,9 @@ const heading = css({
   overflowWrap: "anywhere",
   textWrap: "balance",
 });
+const card = css({ bg: "panel", borderRadius: "card", p: "7", shadow: "paperLift" });
 const text = css({ color: "mut", mt: "3" });
+const note = css({ color: "mut", mb: "4", textStyle: "sm" });
 const actions = css({ display: "flex", flexWrap: "wrap", gap: "3", mt: "6" });
 
 const Problem = (props: ParentProps) => (
@@ -73,30 +41,30 @@ const Problem = (props: ParentProps) => (
 
 const SignedIn = (props: {
   account: typeof Account.cases.SignedIn.Type;
+  dragging: boolean;
   send: (intent: Intent) => void;
+  snapshot: Snapshot;
 }) => (
   <>
-    <p class={css({ color: "mut", fontSize: "13" })}>Signed in as</p>
-    <h1 class={heading}>{props.account.name}</h1>
-    <p
-      class={css({ color: "mut", fontFamily: "mono", fontSize: "13", mt: "1", userSelect: "text" })}
-    >
-      {props.account.email}
-    </p>
-    <Show when={!props.account.online}>
-      <p class={text} role="status">
-        We can't reach Tranzfer right now. We'll keep trying.
-      </p>
-    </Show>
-    <Show when={!props.account.saved}>
-      <p class={text}>
-        This computer has no keychain we can use, so we don't save your sign-in. You'll sign in
-        again after you quit the app.
-      </p>
-    </Show>
-    <div class={actions}>
+    <div class={css({ alignItems: "center", display: "flex", gap: "3", mb: "4" })}>
+      <div class={css({ flex: "1", minW: "0" })}>
+        <h1 class={css({ fontSize: "15", fontWeight: "semibold", truncate: true })}>
+          {props.account.name}
+        </h1>
+        <p
+          class={css({
+            color: "mut",
+            fontFamily: "mono",
+            fontSize: "13",
+            truncate: true,
+            userSelect: "text",
+          })}
+        >
+          {props.account.email}
+        </p>
+      </div>
       <Button
-        look="outline"
+        look="small"
         onClick={() => {
           props.send(Intent.cases.SignOut.make({}));
         }}
@@ -109,6 +77,20 @@ const SignedIn = (props: {
         We couldn't reach Tranzfer to end this sign-in, so you're still signed in. Try again.
       </Problem>
     </Show>
+    <Show when={!props.account.online}>
+      <p class={note} role="status">
+        We can't reach Tranzfer right now. We'll keep trying.
+      </p>
+    </Show>
+    <Show when={!props.account.saved}>
+      <p class={note}>
+        This computer has no keychain we can use, so we don't save your sign-in. After you quit the
+        app, transfers wait until you sign in again.
+      </p>
+    </Show>
+    <Send draft={props.snapshot.draft} dragging={props.dragging} send={props.send} />
+    <Jobs jobs={props.snapshot.jobs} send={props.send} />
+    <Inbox inbox={props.snapshot.inbox} send={props.send} />
   </>
 );
 
@@ -123,8 +105,21 @@ export const App = (props: { send: (intent: Intent) => void; snapshot: Snapshot 
     Account.guards.SignedIn(props.snapshot.account) ? props.snapshot.account : undefined;
   const signedOut = () =>
     Account.guards.SignedOut(props.snapshot.account) ? props.snapshot.account : undefined;
+  // The preload takes the drop itself; this only shows where it lands.
+  const [dragging, setDragging] = createSignal(false);
   return (
-    <div class={css({ display: "flex", flexDir: "column", minH: "screen", p: "6" })}>
+    <div
+      class={css({ display: "flex", flexDir: "column", minH: "screen", p: "6" })}
+      onDragLeave={(event) => {
+        setDragging(event.relatedTarget !== null);
+      }}
+      onDragOver={() => {
+        setDragging(true);
+      }}
+      onDrop={() => {
+        setDragging(false);
+      }}
+    >
       <header class={css({ alignItems: "center", display: "flex", gap: "2" })}>
         <Mark />
         <span class={css({ fontSize: "17", fontWeight: "bold", letterSpacing: "snug" })}>
@@ -138,12 +133,17 @@ export const App = (props: { send: (intent: Intent) => void; snapshot: Snapshot 
           )}
         </Show>
       </header>
-      <main
-        class={css({ bg: "panel", borderRadius: "card", mt: "6", p: "7", shadow: "paperLift" })}
-      >
+      <main class={[css({ mt: "6" }), { [card]: signedIn() === undefined }]}>
         <Switch>
           <Match when={signedIn()}>
-            {(account) => <SignedIn account={account()} send={props.send} />}
+            {(account) => (
+              <SignedIn
+                account={account()}
+                dragging={dragging()}
+                send={props.send}
+                snapshot={props.snapshot}
+              />
+            )}
           </Match>
           <Match when={signedOut()}>
             {(account) => (
