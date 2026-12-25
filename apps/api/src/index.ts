@@ -18,6 +18,7 @@ import * as RpcServer from "effect/rpc/RpcServer";
 import { Analytics } from "./analytics";
 import { Attempts } from "./attempts";
 import { Billing, InvalidWebhook } from "./billing";
+import { Connections } from "./connections";
 import { Deliveries } from "./deliveries";
 import { Emails, sendWelcome } from "./emails";
 import { FileRequests } from "./file-requests";
@@ -162,7 +163,7 @@ export default ApiWorker.make(
     const domain = Layer.mergeAll(
       SharedLinks.layer,
       billing,
-      Emails.layer({ appUrl: origin, background }),
+      Connections.layer.pipe(Layer.provideMerge(Emails.layer({ appUrl: origin, background }))),
       FileRequests.layer.pipe(Layer.provideMerge(Transfers.layer)),
       Interest.layer({ appUrl: origin }),
     ).pipe(

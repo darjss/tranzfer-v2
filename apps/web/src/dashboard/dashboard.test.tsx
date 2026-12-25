@@ -122,6 +122,8 @@ const makeWorld = (
     Layer.provide(
       Api.toLayer(
         Api.of({
+          AcceptConnection: () => Effect.die("unused"),
+          BlockConnection: () => Effect.die("unused"),
           CancelDelivery: () => Effect.die("unused"),
           // Like the real list, a cleared delivery stops coming back.
           ClearDeliveries: ({ deliveryIds }) =>
@@ -140,10 +142,12 @@ const makeWorld = (
           FinalizeTransfer: () => Effect.die("unused"),
           GetBilling: () => Effect.sync(() => billing),
           GetMe: () => Effect.service(CurrentPrincipal),
+          InviteConnection: () => Effect.die("unused"),
           // Like the real one: without an address it needs a session, and
           // this page plays a signed-out visitor.
           JoinInterest: ({ email }) =>
             email === undefined ? Effect.fail(new Unauthorized()) : Effect.succeed({ email }),
+          ListConnections: () => Effect.succeed([]),
           ListDeliveries: () =>
             Effect.suspend(() => {
               listsToFail -= 1;
@@ -161,6 +165,7 @@ const makeWorld = (
                   return { endsAt: betaEnds, plan: "pro" as const };
                 })
               : Effect.fail(new AccessCodeRefused({ reason: "unknown" })),
+          RemoveConnection: () => Effect.die("unused"),
           ReportDownload: () => Effect.die("unused"),
           RequestUploads: () => Effect.die("unused"),
           SendDeliveryEmail: ({ recipients }) =>
@@ -190,6 +195,7 @@ const makeWorld = (
           SignRequestUpload: () => Effect.die("unused"),
           SignUpload: () => Effect.die("unused"),
           StartCheckout: () => Effect.die("unused"),
+          UnblockConnection: () => Effect.die("unused"),
           UnlockLink: () => Effect.die("unused"),
           UpdateDelivery: ({ deliveryId, note, title }) =>
             Effect.gen(function* fakeUpdate() {

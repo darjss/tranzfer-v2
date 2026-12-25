@@ -82,11 +82,11 @@ export const domainLayer = (storage: Layer.Layer<Storage>) =>
     Layer.provideMerge(testDatabase),
   );
 
-/** Inserts a user and returns its id. */
+/** Inserts a user, verified the way Google sign-in leaves one, and returns its id. */
 export const addUser = (id: string, name = "Sender") => {
   const userId = UserId.make(id);
   return Effect.flatMap(Effect.service(Database), ({ db }) =>
-    db.insert(schema.user).values({ email: `${id}@test`, id: userId, name }),
+    db.insert(schema.user).values({ email: `${id}@test`, emailVerified: true, id: userId, name }),
   ).pipe(Effect.as(userId), Effect.orDie);
 };
 

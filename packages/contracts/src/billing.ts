@@ -29,6 +29,7 @@ export const RateLimitName = Schema.Literals([
   "emailsAccountPerDay",
   "emailsPerDay",
   "interestSignups",
+  "invitesPerDay",
   "newAccounts",
   "passwordAttemptsPerIp",
   "passwordAttemptsPerLink",
@@ -44,7 +45,8 @@ export type RateLimitName = typeof RateLimitName.Type;
  * interest-list limits count per client IP, link password attempts per client IP and
  * per link, and access code attempts per user, on every plan. File request
  * (portal) limits count per client IP and per request, whoever the owner is.
- * Delivery emails count per sender on every plan, except
+ * Delivery and invite emails count together per sender on every plan, and
+ * invites also have a lower cap of their own, except
  * `emailsAccountPerDay`, which counts every sender together and keeps them
  * under the account's 1,000 a day sending quota with room for the welcome and
  * interest emails. The rest count per sender on the Free plan only, and paid
@@ -60,6 +62,7 @@ export const rateLimits = {
   emailsAccountPerDay: { limit: 800, windowSeconds: 24 * 60 * 60 },
   emailsPerDay: { limit: 50, windowSeconds: 24 * 60 * 60 },
   interestSignups: { limit: 10, windowSeconds: 60 },
+  invitesPerDay: { limit: 20, windowSeconds: 24 * 60 * 60 },
   newAccounts: { limit: 10, windowSeconds: 24 * 60 * 60 },
   passwordAttemptsPerIp: { limit: 10, windowSeconds: 60 },
   passwordAttemptsPerLink: { limit: 5, windowSeconds: 60 },

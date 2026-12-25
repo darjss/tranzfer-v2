@@ -12,6 +12,10 @@ import { EffectDrizzleQueryError } from "drizzle-orm/effect-core";
 import * as schema from "./schema";
 
 const relations = defineRelations(schema, (r) => ({
+  connection: {
+    invitee: r.one.user({ from: r.connection.inviteeId, to: r.user.id }),
+    inviter: r.one.user({ from: r.connection.inviterId, optional: false, to: r.user.id }),
+  },
   delivery: {
     link: r.one.link({ from: r.delivery.id, to: r.link.deliveryId }),
     sender: r.one.user({ from: r.delivery.senderId, optional: false, to: r.user.id }),

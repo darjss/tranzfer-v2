@@ -1,7 +1,7 @@
 import { RateLimited, rateLimits } from "@tranzfer/contracts";
 import type { RateLimitName } from "@tranzfer/contracts";
 import { Database, dieOnDatabaseError, schema } from "@tranzfer/db";
-import { and, desc, eq, gt, lt, sql } from "drizzle-orm";
+import { and, desc, eq, gt, lt, ne, or, sql } from "drizzle-orm";
 import type { SQL } from "drizzle-orm";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
@@ -40,7 +40,10 @@ export class Attempts extends Context.Service<
         | { readonly kind: "code"; readonly key: string }
         | { readonly kind: "unlock"; readonly key: string; readonly ip: string },
     ) => Effect.Effect<void, RateLimited>;
-    /** Deletes rows no window counts any more, so a client IP lives minutes at most. Returns how many went. */
+    /**
+     * Deletes rows no window counts any more, so a client IP lives minutes at
+     * most. Invites, which `Emails` counts, live a day. Returns how many went.
+     */
     readonly prune: Effect.Effect<number>;
   }
 >()("tranzfer/Attempts") {
@@ -58,9 +61,16 @@ export class Attempts extends Context.Service<
             passwordAttemptsPerIp.windowSeconds,
             passwordAttemptsPerLink.windowSeconds,
           );
+          const olderThan = (seconds: number) =>
+            lt(schema.attempt.createdAt, new Date(now - seconds * 1000));
           const pruned = yield* db
             .delete(schema.attempt)
-            .where(lt(schema.attempt.createdAt, new Date(now - longestWindowSeconds * 1000)))
+            .where(
+              or(
+                and(ne(schema.attempt.kind, "invite"), olderThan(longestWindowSeconds)),
+                olderThan(rateLimits.emailsPerDay.windowSeconds),
+              ),
+            )
             .returning({ id: schema.attempt.id });
           return pruned.length;
         }).pipe(dieOnDatabaseError, Effect.withSpan("Attempts.prune")),

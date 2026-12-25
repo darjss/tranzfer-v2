@@ -15,6 +15,13 @@ import {
   RetentionNotInPlan,
 } from "./billing";
 import {
+  Connection,
+  ConnectionId,
+  InviteNotFound,
+  InvitePayload,
+  InviteRefused,
+} from "./connection";
+import {
   Delivery,
   DeliveryConflict,
   DeliveryId,
@@ -164,6 +171,29 @@ export class Api extends RpcGroup.make(
     payload: RequestUploadsPayload,
     success: Schema.Array(RequestUpload),
   }),
+  // People. No call says that someone blocked the caller or that an address
+  // has an account, so all but accepting answer the same whether or not they
+  // changed anything.
+  Rpc.make("ListConnections", { success: Schema.Array(Connection) }).middleware(Authenticated),
+  // Inviting someone who already invited the caller accepts their invite.
+  Rpc.make("InviteConnection", {
+    error: Schema.Union([InviteRefused, RateLimited]),
+    payload: InvitePayload,
+  }).middleware(Authenticated),
+  Rpc.make("AcceptConnection", {
+    error: InviteNotFound,
+    payload: Schema.Struct({ connectionId: ConnectionId }),
+  }).middleware(Authenticated),
+  Rpc.make("BlockConnection", {
+    payload: Schema.Struct({ connectionId: ConnectionId }),
+  }).middleware(Authenticated),
+  Rpc.make("UnblockConnection", {
+    payload: Schema.Struct({ connectionId: ConnectionId }),
+  }).middleware(Authenticated),
+  // Ends a connection for both sides, or withdraws the caller's own invite.
+  Rpc.make("RemoveConnection", {
+    payload: Schema.Struct({ connectionId: ConnectionId }),
+  }).middleware(Authenticated),
   Rpc.make("GetBilling", { success: BillingSummary }).middleware(Authenticated),
   Rpc.make("StartCheckout", {
     error: BillingUnavailable,

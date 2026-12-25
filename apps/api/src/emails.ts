@@ -73,15 +73,16 @@ const expiryFormat = new Intl.DateTimeFormat("en-GB", {
 // Cuts by code point, so an emoji is never split.
 const clip = (text: string, max: number) => Array.from(text).slice(0, max).join("");
 
+type Sender = Pick<Principal, "email" | "name">;
+
+const senderName = (sender: Sender) =>
+  clip(sender.name.replaceAll(/\s+/gu, " ").trim(), 60) || sender.email;
+
 // The sender's name, title and note are theirs. The text keeps them as typed,
 // the HTML escapes them, and the download link is the only link. The name is
 // cut to 60 characters in the subject and body, the title to 100 in the subject.
-const deliveryMessage = (
-  sender: { readonly email: string; readonly name: string },
-  delivery: Delivery,
-  url: string,
-) => {
-  const name = clip(sender.name.replaceAll(/\s+/gu, " ").trim(), 60) || sender.email;
+const deliveryMessage = (sender: Sender, delivery: Delivery, url: string) => {
+  const name = senderName(sender);
   const title = delivery.title.replaceAll(/\s+/gu, " ");
   const fileCount = delivery.transfers.length;
   const total = delivery.transfers.reduce((sum, transfer) => sum + transfer.size, 0);
@@ -98,6 +99,31 @@ const deliveryMessage = (
     html: page([...before.map(html), `Download: ${link(escapeHtml(url))}`, ...after.map(html)]),
     subject: `${name} sent you ${clip(title, 100)}`,
     text: [...before, `Download: ${url}`, ...after].join("\n\n"),
+  };
+};
+
+// The HTML escapes the sender's name here too. Replies go to support, so
+// answering never tells the sender the address is read.
+const inviteMessage = (sender: Sender, to: string, appUrl: string) => {
+  const name = senderName(sender);
+  const url = `${appUrl}/deliveries`;
+  const before = [
+    "Hi,",
+    `${name} (${sender.email}) wants to connect with you on Tranzfer. If you accept, you each see the other's name and email address.`,
+  ];
+  const after = [
+    `Sign in as ${to} to accept or block them.`,
+    `Don't know ${name}? Ignore this email. They aren't told, and we won't email you about this invite again.`,
+    "Tranzfer",
+  ];
+  return {
+    html: page([
+      ...before.map(escapeHtml),
+      `See the invite: ${link(escapeHtml(url))}`,
+      ...after.map(escapeHtml),
+    ]),
+    subject: `${name} wants to connect on Tranzfer`,
+    text: [...before, `See the invite: ${url}`, ...after].join("\n\n"),
   };
 };
 
@@ -127,7 +153,7 @@ export const sendWelcome = Effect.fn("Emails.welcome")(function* sendWelcome(
   );
 });
 
-/** The emails Tranzfer sends about deliveries. */
+/** The emails Tranzfer sends for one user to someone else: delivery links and invites. */
 export class Emails extends Context.Service<
   Emails,
   {
@@ -149,6 +175,14 @@ export class Emails extends Context.Service<
       senderId: UserId,
       deliveryId: DeliveryId,
     ) => Effect.Effect<readonly DeliveryEmail[]>;
+    /**
+     * Counts one invite against the sender's daily invites and both daily
+     * email caps, or refuses it. Separate from `sendInvite`, so an invite that
+     * must not be emailed still costs the same.
+     */
+    readonly chargeInvite: (senderId: UserId) => Effect.Effect<void, RateLimited>;
+    /** Emails one invite in the background. A failed send is logged by Mail and dropped. */
+    readonly sendInvite: (sender: Sender, to: string) => Effect.Effect<void>;
     /** Marks delivery emails stuck queued as failed. Returns how many. */
     readonly failLost: Effect.Effect<number>;
   }
@@ -166,29 +200,49 @@ export class Emails extends Context.Service<
         const deliveries = yield* Deliveries;
         const limiter = yield* RateLimiter;
 
-        // Rows for `count` new emails, or none when either daily cap lacks
-        // room for all of them. The statement that counts is the one that
-        // inserts, so racing sends can't pass a cap.
-        const reserve = (senderId: UserId, deliveryId: DeliveryId, needed: number, now: number) => {
-          const since = new Date(now - rateLimits.emailsPerDay.windowSeconds * 1000);
-          const mine = db.$count(
-            schema.deliveryEmail,
-            and(
-              gt(schema.deliveryEmail.createdAt, since),
-              inArray(
-                schema.deliveryEmail.deliveryId,
-                db
-                  .select({ id: schema.delivery.id })
-                  .from(schema.delivery)
-                  .where(eq(schema.delivery.senderId, senderId)),
-              ),
+        // The emails that count against a daily cap: a row per delivery email
+        // and a row per invite, from one sender or, without one, from everyone.
+        const recentDeliveryEmails = (now: number, senderId?: UserId) =>
+          and(
+            gt(
+              schema.deliveryEmail.createdAt,
+              new Date(now - rateLimits.emailsPerDay.windowSeconds * 1000),
             ),
+            senderId === undefined
+              ? undefined
+              : inArray(
+                  schema.deliveryEmail.deliveryId,
+                  db
+                    .select({ id: schema.delivery.id })
+                    .from(schema.delivery)
+                    .where(eq(schema.delivery.senderId, senderId)),
+                ),
           );
-          const everyone = db.$count(
-            schema.deliveryEmail,
-            gt(schema.deliveryEmail.createdAt, since),
+        const recentInvites = (now: number, senderId?: UserId) =>
+          and(
+            eq(schema.attempt.kind, "invite"),
+            gt(
+              schema.attempt.createdAt,
+              new Date(now - rateLimits.emailsPerDay.windowSeconds * 1000),
+            ),
+            senderId === undefined ? undefined : eq(schema.attempt.key, senderId),
           );
-          return db
+
+        // Both daily caps have room for `needed` more. Part of the statement
+        // that inserts, so racing sends can't pass a cap.
+        const hasRoom = (senderId: UserId, needed: number, now: number) => {
+          const used = (from?: UserId) =>
+            sql`${db.$count(schema.deliveryEmail, recentDeliveryEmails(now, from))} + ${db.$count(schema.attempt, recentInvites(now, from))}`;
+          return and(
+            sql`${used(senderId)} + ${needed} <= ${rateLimits.emailsPerDay.limit}`,
+            sql`${used()} + ${needed} <= ${rateLimits.emailsAccountPerDay.limit}`,
+          );
+        };
+
+        // Rows for `needed` new emails, or none when either daily cap lacks
+        // room for all of them.
+        const reserve = (senderId: UserId, deliveryId: DeliveryId, needed: number, now: number) =>
+          db
             .insert(schema.deliveryEmail)
             .select((qb) =>
               qb
@@ -197,60 +251,53 @@ export class Emails extends Context.Service<
                   deliveryId: sql<DeliveryId>`${deliveryId}`.as("delivery_id"),
                 })
                 .from(sql`json_each(${JSON.stringify(Arr.range(1, needed))})`)
-                .where(
-                  and(
-                    sql`${mine} + ${needed} <= ${rateLimits.emailsPerDay.limit}`,
-                    sql`${everyone} + ${needed} <= ${rateLimits.emailsAccountPerDay.limit}`,
-                  ),
-                ),
+                .where(hasRoom(senderId, needed, now)),
             )
             .returning({
               errorCode: schema.deliveryEmail.errorCode,
               id: schema.deliveryEmail.id,
               status: schema.deliveryEmail.status,
             });
-        };
 
-        // How long until the cap that refused has room for `needed` more.
+        // How long until each of `limits` has room for `needed` more.
         const refusal = Effect.fn("Emails.refusal")(function* refusal(
           senderId: UserId,
           needed: number,
           now: number,
+          limits: readonly ("emailsAccountPerDay" | "emailsPerDay" | "invitesPerDay")[],
         ) {
-          const { emailsAccountPerDay, emailsPerDay } = rateLimits;
-          const since = new Date(now - emailsPerDay.windowSeconds * 1000);
-          const recent = (rule: { readonly limit: number }, own: boolean) =>
-            db
-              .select({ createdAt: schema.deliveryEmail.createdAt })
-              .from(schema.deliveryEmail)
-              .innerJoin(schema.delivery, eq(schema.delivery.id, schema.deliveryEmail.deliveryId))
-              .where(
-                and(
-                  gt(schema.deliveryEmail.createdAt, since),
-                  own ? eq(schema.delivery.senderId, senderId) : undefined,
+          const found = yield* Effect.forEach(limits, (limit) =>
+            Effect.gen(function* waitFor() {
+              const rule = rateLimits[limit];
+              const from = limit === "emailsAccountPerDay" ? undefined : senderId;
+              const invites = yield* db
+                .select({ createdAt: schema.attempt.createdAt })
+                .from(schema.attempt)
+                .where(recentInvites(now, from))
+                .orderBy(desc(schema.attempt.createdAt))
+                .limit(rule.limit);
+              const deliveryEmails =
+                limit === "invitesPerDay"
+                  ? []
+                  : yield* db
+                      .select({ createdAt: schema.deliveryEmail.createdAt })
+                      .from(schema.deliveryEmail)
+                      .where(recentDeliveryEmails(now, from))
+                      .orderBy(desc(schema.deliveryEmail.createdAt))
+                      .limit(rule.limit);
+              return {
+                limit,
+                retryAfterSeconds: secondsUntilRoom(
+                  [...invites, ...deliveryEmails]
+                    .map((row) => row.createdAt)
+                    .toSorted((a, b) => b.getTime() - a.getTime()),
+                  { ...rule, limit: rule.limit - needed + 1 },
+                  now,
                 ),
-              )
-              .orderBy(desc(schema.deliveryEmail.createdAt))
-              .limit(rule.limit)
-              .pipe(Effect.map((rows) => rows.map((row) => row.createdAt)));
-          const waits = [
-            {
-              limit: "emailsPerDay" as const,
-              retryAfterSeconds: secondsUntilRoom(
-                yield* recent(emailsPerDay, true),
-                { ...emailsPerDay, limit: emailsPerDay.limit - needed + 1 },
-                now,
-              ),
-            },
-            {
-              limit: "emailsAccountPerDay" as const,
-              retryAfterSeconds: secondsUntilRoom(
-                yield* recent(emailsAccountPerDay, false),
-                { ...emailsAccountPerDay, limit: emailsAccountPerDay.limit - needed + 1 },
-                now,
-              ),
-            },
-          ].flatMap(({ limit, retryAfterSeconds }) =>
+              };
+            }),
+          );
+          const waits = found.flatMap(({ limit, retryAfterSeconds }) =>
             retryAfterSeconds === undefined ? [] : [{ limit, retryAfterSeconds }],
           );
           // A send that raced in after the refusal leaves nothing to name.
@@ -272,6 +319,38 @@ export class Emails extends Context.Service<
             .where(eq(schema.deliveryEmail.id, id));
 
         return Emails.of({
+          chargeInvite: Effect.fn("Emails.chargeInvite")(function* chargeInvite(senderId: UserId) {
+            const now = yield* Clock.currentTimeMillis;
+            const charged = yield* db
+              .insert(schema.attempt)
+              .select((qb) =>
+                qb
+                  .select({
+                    createdAt: sql<Date>`${now}`.as("created_at"),
+                    key: sql<string>`${senderId}`.as("key"),
+                    kind: sql<"invite">`'invite'`.as("kind"),
+                  })
+                  .from(sql`(select 1)`)
+                  .where(
+                    and(
+                      lt(
+                        db.$count(schema.attempt, recentInvites(now, senderId)),
+                        rateLimits.invitesPerDay.limit,
+                      ),
+                      hasRoom(senderId, 1, now),
+                    ),
+                  ),
+              )
+              .returning({ id: schema.attempt.id });
+            if (charged.length === 0) {
+              return yield* refusal(senderId, 1, now, [
+                "invitesPerDay",
+                "emailsPerDay",
+                "emailsAccountPerDay",
+              ]);
+            }
+          }, dieOnDatabaseError),
+
           deliveryEmails: Effect.fn("Emails.deliveryEmails")(function* deliveryEmails(
             senderId: UserId,
             deliveryId: DeliveryId,
@@ -325,7 +404,10 @@ export class Emails extends Context.Service<
             const now = yield* Clock.currentTimeMillis;
             const reserved = yield* reserve(sender.id, input.deliveryId, addresses.length, now);
             if (reserved.length === 0) {
-              return yield* refusal(sender.id, addresses.length, now);
+              return yield* refusal(sender.id, addresses.length, now, [
+                "emailsPerDay",
+                "emailsAccountPerDay",
+              ]);
             }
             const rows = reserved.toSorted((a, b) => a.id - b.id);
             const content = deliveryMessage(sender, delivery, `${options.appUrl}${delivery.link}`);
@@ -360,6 +442,14 @@ export class Emails extends Context.Service<
             );
             return rows;
           }, dieOnDatabaseError),
+
+          sendInvite: (sender, to) =>
+            options.background(
+              mail.send({ ...inviteMessage(sender, to, options.appUrl), to }).pipe(
+                Effect.annotateSpans("mail.kind", "invite"),
+                Effect.catchTag("MailError", () => Effect.void),
+              ),
+            ),
         });
       }),
     );
