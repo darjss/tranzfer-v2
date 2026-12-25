@@ -6,6 +6,7 @@ import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import * as Result from "effect/Result";
 
+import type { CardProgress, CardResult, DriveCount, Problem } from "../../shared/cards";
 import {
   describeVolume,
   disk,
@@ -23,12 +24,18 @@ import {
   writeNew,
 } from "./disk";
 import type { Lane } from "./disk";
-import { changesBetween, fingerprintOf, isSameStamp, list, stampOf } from "./listing";
+import {
+  changesBetween,
+  fingerprintOf,
+  isSameStamp,
+  list,
+  stampOf,
+  systemFolderOf,
+} from "./listing";
 import type { ListedFile, Listing } from "./listing";
-import { isUnlisted, keepManifest } from "./manifest";
+import { keepManifest } from "./manifest";
 import type { HashedFile } from "./manifest";
 import { judge } from "./verdict";
-import type { Problem } from "./verdict";
 
 // Copies a camera card and checks the copies, so the card can be formatted.
 //
@@ -72,8 +79,22 @@ const blame = (problems: Problems, path: string | null, what: Problem["what"]) =
   }
 };
 
+/** How many names of one kind of trouble leave the engine. A failing drive has thousands. */
+const NAMED = 20;
+
 const listProblems = (problems: Problems): Problem[] =>
-  Array.from(problems, ([path, what]) => ({ path, what }));
+  Array.from(
+    Map.groupBy(problems, ([, what]) => what),
+    ([what, all]) => ({
+      count: all.length,
+      paths: all.flatMap(([path]) => (path === null ? [] : [path])).slice(0, NAMED),
+      what,
+    }),
+  );
+
+// What the OS does to its own folders on the card. Anything else in there, such
+// as two reads that differ, says something about the card or its reader.
+const SYSTEM_DID_IT = new Set<Problem["what"]>(["appeared", "changed", "unreadable", "vanished"]);
 
 interface Copy {
   readonly destination: string;
@@ -84,8 +105,7 @@ interface Copy {
   isStopped: boolean;
   readonly lane: Lane;
   largestFile: number;
-  manifest: string | null;
-  matching: number;
+  readonly matching: Set<string>;
   readonly problems: Problems;
   readDirectly: boolean;
   volume: bigint;
@@ -250,6 +270,7 @@ const copyFile = Effect.fnUntraced(function* copyFile(
   file: ListedFile,
   copies: readonly Copy[],
   lane: Lane,
+  tell: (at: number) => void,
 ) {
   const source = yield* openForReading(join(root, file.path));
   const isUntouched = Effect.map(
@@ -279,6 +300,7 @@ const copyFile = Effect.fnUntraced(function* copyFile(
   let writing = parts;
   const first = yield* readThrough(source.handle, file.size, lane, (bytes, at) =>
     Effect.gen(function* writeAll() {
+      tell(at);
       const written = yield* each(writing, (part) =>
         onCopy(part.copy, file.path, writeFully(part.handle, bytes, at)),
       );
@@ -317,12 +339,20 @@ const hashAgain = Effect.fnUntraced(function* hashAgain(
   lane: Lane,
   isRight: (handle: FileHandle) => Effect.Effect<boolean, DiskError>,
   size: number,
+  tell: (at: number) => void,
 ) {
   const { direct, handle } = yield* openForReading(path);
   if (!(yield* isRight(handle))) {
     return { direct, xxh64: undefined };
   }
-  return { direct, xxh64: yield* readThrough(handle, size, lane, () => Effect.void) };
+  return {
+    direct,
+    xxh64: yield* readThrough(handle, size, lane, (_bytes, at) =>
+      Effect.sync(() => {
+        tell(at);
+      }),
+    ),
+  };
 }, Effect.scoped);
 
 /**
@@ -330,13 +360,16 @@ const hashAgain = Effect.fnUntraced(function* hashAgain(
  * can be formatted. It never fails: whatever goes wrong is in the answer.
  *
  * `disksOf` names the physical disks a path is on, empty when it can't tell.
+ * `tell` hears how far it is.
  */
 export const copyCard = Effect.fn("Cards.copyCard")(function* copyCard(input: {
   readonly card: string;
   readonly destinations: readonly string[];
   readonly disksOf: (path: string) => Effect.Effect<readonly string[]>;
-  readonly drivesWanted: number;
+  readonly drivesWanted: DriveCount;
+  readonly tell: (progress: CardProgress) => void;
 }) {
+  input.tell({ bytes: 0, done: 0, step: "looking" });
   const problems: Problems = new Map();
   const lane = yield* freshLane;
   const copies = yield* Effect.forEach(input.destinations, (destination) =>
@@ -348,8 +381,7 @@ export const copyCard = Effect.fn("Cards.copyCard")(function* copyCard(input: {
       isStopped: false,
       lane: own,
       largestFile: 0,
-      manifest: null,
-      matching: 0,
+      matching: new Set(),
       problems: new Map(),
       readDirectly: false,
       volume: -1n,
@@ -400,8 +432,16 @@ export const copyCard = Effect.fn("Cards.copyCard")(function* copyCard(input: {
     ),
   );
 
+  const bytes = listing.files.reduce((total, { size }) => total + size, 0);
   const firstReads = new Map<string, string>();
+  let done = 0;
   for (const file of listing.files) {
+    const from = done;
+    done += file.size;
+    const tell = (at: number) => {
+      input.tell({ bytes, done: from + at, step: "copying" });
+    };
+    tell(0);
     const lacking: Copy[] = [];
     for (const copy of going(copies)) {
       const held = copy.held.get(file.path);
@@ -421,7 +461,7 @@ export const copyCard = Effect.fn("Cards.copyCard")(function* copyCard(input: {
       }
     }
     if (lacking.length > 0) {
-      const first = yield* Effect.result(copyFile(root, file, lacking, lane));
+      const first = yield* Effect.result(copyFile(root, file, lacking, lane, tell));
       if (Result.isFailure(first)) {
         blame(problems, file.path, "unreadable");
       } else if (first.success === undefined) {
@@ -433,7 +473,14 @@ export const copyCard = Effect.fn("Cards.copyCard")(function* copyCard(input: {
   }
 
   const hashed: HashedFile[] = [];
+  done = 0;
   for (const file of listing.files) {
+    const from = done;
+    done += file.size;
+    const tell = (at: number) => {
+      input.tell({ bytes, done: from + at, step: "checking" });
+    };
+    tell(0);
     const [again, ...readBacks] = yield* Effect.all(
       [
         hashAgain(
@@ -445,6 +492,7 @@ export const copyCard = Effect.fn("Cards.copyCard")(function* copyCard(input: {
               (stats) => isSameStamp(file, stampOf(stats)),
             ),
           file.size,
+          tell,
         ).pipe(Effect.result),
         ...going(copies).map((copy) =>
           hashAgain(
@@ -459,6 +507,7 @@ export const copyCard = Effect.fn("Cards.copyCard")(function* copyCard(input: {
                 ),
               ),
             file.size,
+            () => undefined,
           ).pipe(
             Effect.result,
             Effect.map((result) => ({ copy, result })),
@@ -490,7 +539,7 @@ export const copyCard = Effect.fn("Cards.copyCard")(function* copyCard(input: {
       } else {
         copy.readDirectly &&= result.success.direct;
         if (xxh64 !== undefined && result.success.xxh64 === xxh64) {
-          copy.matching += 1;
+          copy.matching.add(file.path);
         } else if (xxh64 !== undefined) {
           blame(copy.problems, file.path, "differs");
         }
@@ -498,6 +547,7 @@ export const copyCard = Effect.fn("Cards.copyCard")(function* copyCard(input: {
     }
   }
 
+  input.tell({ bytes, done: bytes, step: "finishing" });
   // Opening a file finds it under other spellings too. Only the drive's own
   // list shows that every name is there as the card has it.
   yield* each(going(copies), (copy) =>
@@ -511,60 +561,82 @@ export const copyCard = Effect.fn("Cards.copyCard")(function* copyCard(input: {
       }
     }),
   );
-  for (const { path, what } of [
-    ...listing.problems,
-    ...changesBetween(listing, yield* list(root)),
-  ]) {
+  const after = yield* list(root);
+  for (const { path, what } of [...listing.problems, ...changesBetween(listing, after)]) {
     blame(problems, path, what);
   }
 
-  const at = new Date(yield* Clock.currentTimeMillis);
-  const isCardProven = problems.size === 0 && hashed.length === listing.files.length;
+  // The OS may lock or change its own folders, and that is no reason to keep a
+  // card. What that left uncopied is named instead.
+  const folders = new Set([...listing.folders, ...after.folders]);
+  const isSystems = (path: string | null): path is string =>
+    path !== null && folders.has(systemFolderOf(path) ?? "");
+  const aside = new Set<string | null>();
+  for (const [path, what] of problems) {
+    if (isSystems(path) && SYSTEM_DID_IT.has(what)) {
+      aside.add(path);
+      problems.delete(path);
+    }
+  }
+  for (const copy of copies) {
+    for (const [path, what] of copy.problems) {
+      // An earlier run copied it, and the OS changed it on the card since.
+      if (isSystems(path) && copy.held.has(path) && (what === "taken" || what === "differs")) {
+        aside.add(path);
+      }
+    }
+  }
+  for (const path of aside) {
+    for (const copy of copies) {
+      copy.problems.delete(path);
+    }
+  }
+  const wanted = listing.files.flatMap(({ path }) => (aside.has(path) ? [] : [path]));
+  const proven = hashed.filter(({ path }) => !aside.has(path));
+
+  const at = yield* Clock.currentTimeMillis;
+  const isCardProven = problems.size === 0 && proven.length === wanted.length;
   yield* each(
-    copies.filter((copy) => isCardProven && copy.problems.size === 0 && hashed.length > 0),
+    copies.filter((copy) => isCardProven && copy.problems.size === 0 && proven.length > 0),
     (copy) =>
       Effect.gen(function* manifest() {
         const kept = yield* keepManifest({
-          at,
-          files: hashed,
+          at: new Date(at),
+          files: proven,
           folder: copy.folder ?? "",
           folders: listing.folders,
           lane: copy.lane,
           work: copy.work,
         });
-        if (kept === undefined) {
+        if (!kept) {
           blame(copy.problems, null, "badManifest");
-        } else {
-          copy.manifest = kept;
         }
       }).pipe((run) => onCopy(copy, null, run)),
   );
 
   return {
-    copies: copies.map(({ destination, folder, manifest, matching, problems: found }) => ({
+    at,
+    copies: copies.map(({ destination, folder, problems: found }) => ({
       destination,
       folder,
-      manifest,
-      matching,
       problems: listProblems(found),
     })),
-    /** On the card and in the copies, but left out of the manifest by its standard. */
-    unlisted: listing.files.map(({ path }) => path).filter(isUnlisted),
+    leftOut: [...new Set(Array.from(aside, (path) => systemFolderOf(path ?? "") ?? ""))].toSorted(),
     verdict: judge({
       card: {
         disks: cardDisks,
-        files: listing.files.length,
+        files: wanted.every((path) => systemFolderOf(path) !== undefined) ? 0 : wanted.length,
         problems: listProblems(problems),
         readDirectly: cardReadDirectly,
       },
       copies: copies.map((copy) => ({
         disks: copy.disks,
-        matching: copy.matching,
+        matching: wanted.filter((path) => copy.matching.has(path)).length,
         problems: listProblems(copy.problems),
         readDirectly: copy.readDirectly,
         volume: copy.volume,
       })),
       wanted: input.drivesWanted,
     }),
-  };
+  } satisfies CardResult;
 });

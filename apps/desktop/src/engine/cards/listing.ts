@@ -4,8 +4,30 @@ import { join } from "node:path";
 
 import * as Effect from "effect/Effect";
 
+import type { Problem as Trouble } from "../../shared/cards";
 import { disk } from "./disk";
-import type { Problem } from "./verdict";
+
+/** One thing that went wrong. No path means the whole folder. */
+interface Problem {
+  readonly path: string | null;
+  readonly what: Trouble["what"];
+}
+
+// What macOS and Windows keep at the top of a card for themselves. They may lock
+// these and change them at any time, and a camera never writes there.
+export const SYSTEM_FOLDERS = [
+  "$RECYCLE.BIN",
+  ".DocumentRevisions-V100",
+  ".Spotlight-V100",
+  ".TemporaryItems",
+  ".Trashes",
+  ".fseventsd",
+  "System Volume Information",
+];
+
+/** The system folder a path is in, or is. The name only counts at the top of the card. */
+export const systemFolderOf = (path: string) =>
+  SYSTEM_FOLDERS.find((name) => path === name || path.startsWith(`${name}/`));
 
 interface Stamp {
   /** Moves when anything touches the file, even something that puts the old time back. */
@@ -106,12 +128,15 @@ export const changesBetween = (before: Listing, after: Listing) => {
 /**
  * Names one card in one state, so an interrupted copy is only picked up by the
  * card it came from. Two cards called "Untitled" differ, and so does a card
- * with one more clip on it.
+ * with one more clip on it. System folders change when a card is only connected.
  */
 export const fingerprintOf = ({ files, folders }: Listing) => {
-  const lines = files.map(({ modifiedNs, path, size }) => [path, size, modifiedNs.toString()]);
+  const lines = files.flatMap(({ modifiedNs, path, size }) =>
+    systemFolderOf(path) === undefined ? [[path, size, modifiedNs.toString()]] : [],
+  );
+  const named = folders.filter((path) => systemFolderOf(path) === undefined);
   return createHash("sha256")
-    .update(JSON.stringify([lines, folders]))
+    .update(JSON.stringify([lines, named]))
     .digest("hex")
     .slice(0, 32);
 };

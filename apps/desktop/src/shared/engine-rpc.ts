@@ -9,6 +9,7 @@ import * as Schema from "effect/Schema";
 import * as Rpc from "effect/rpc/Rpc";
 import * as RpcGroup from "effect/rpc/RpcGroup";
 
+import { CardReport, DriveCount } from "./cards";
 import { CannotSend, EngineStatus, JobAction, Person, Picked } from "./transfers";
 
 /** The server turned the one-time code down. */
@@ -71,6 +72,17 @@ export class EngineRpc extends RpcGroup.make(
   Rpc.make("Where", {
     payload: Schema.Struct({ key: Schema.Int }),
     success: Schema.NullOr(Schema.String),
+  }),
+  // Copies a card and says how it goes, then what came out. Letting go of the
+  // stream stops the copy; the next one continues from what is there.
+  Rpc.make("CopyCard", {
+    payload: Schema.Struct({
+      card: Schema.String,
+      destinations: Schema.Array(Schema.String),
+      drivesWanted: DriveCount,
+    }),
+    stream: true,
+    success: CardReport,
   }),
   Rpc.make("Act", { payload: Schema.Struct({ action: JobAction, key: Schema.Int }) }),
   // The link of an upload, once the server made it.

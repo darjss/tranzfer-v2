@@ -17,6 +17,7 @@ import {
   writeNew,
 } from "./disk";
 import type { Lane } from "./disk";
+import { SYSTEM_FOLDERS, systemFolderOf } from "./listing";
 import type { ListedFile } from "./listing";
 
 // ASC MHL v2 (github.com/ascmitc/mhl): the successor of MHL v1, with a
@@ -27,15 +28,18 @@ import type { ListedFile } from "./listing";
 const HISTORY = "ascmhl";
 const CHAIN = "ascmhl_chain.xml";
 // The standard leaves these out, because looking at a folder changes them. They
-// are still copied and checked like any file, and the report names them.
+// are still copied and checked like any file.
 const IGNORED = [".DS_Store", HISTORY];
 
 // XML 1.0 has no way to write these, escaped or not.
 const UNWRITABLE = /[^\t\n\r -퟿-�\u{10000}-\u{10FFFF}]/u;
 
-/** Whether a manifest can't hold this path. */
-export const isUnlisted = (path: string) =>
-  UNWRITABLE.test(path) || path.split("/").some((name) => IGNORED.includes(name));
+// System folders stay out too: they differ from one run to the next, and the
+// same card has to give the same list.
+const isUnlisted = (path: string) =>
+  UNWRITABLE.test(path) ||
+  systemFolderOf(path) !== undefined ||
+  path.split("/").some((name) => IGNORED.includes(name));
 
 const ESCAPES = new Map([
   ["\r", "&#13;"],
@@ -167,8 +171,8 @@ const isWholeHistory = Effect.fnUntraced(function* isWholeHistory(
 
 /**
  * Writes the checksums of a copy that matched, or checks the ones already
- * there, and says where they are. Undefined when what is there isn't right: it
- * never changes an existing manifest.
+ * there, and says whether the copy has them. False when what is there isn't
+ * right: it never changes an existing manifest.
  *
  * A card that brought an `ascmhl` folder of its own keeps it as it came. Ours
  * then goes beside the copy, as a single file.
@@ -195,7 +199,7 @@ export const keepManifest = Effect.fn("Cards.keepManifest")(function* keepManife
     const created = input.at.toISOString();
     const manifest = `${XML}<hashlist version="2.0" xmlns="urn:ASC:MHL:v2.0">
 <creatorinfo><creationdate>${created}</creationdate><hostname>${escape(hostname())}</hostname><tool>Tranzfer</tool></creatorinfo>
-<processinfo><process>transfer</process>${root}<ignore><pattern>.DS_Store</pattern><pattern>ascmhl</pattern><pattern>ascmhl/</pattern></ignore></processinfo>
+<processinfo><process>transfer</process>${root}<ignore><pattern>.DS_Store</pattern><pattern>ascmhl</pattern><pattern>ascmhl/</pattern>${SYSTEM_FOLDERS.map((name) => `<pattern>/${name}/</pattern>`).join("")}</ignore></processinfo>
 ${list}
 </hashlist>
 `;
@@ -232,7 +236,5 @@ ${list}
     ? Effect.map(readText(target, lane), (text) => text.includes(list))
     : isWholeHistory(target, list, lane);
   // A piece that is missing or can't be read is no better than a wrong one.
-  return (yield* Effect.catchTag(isWhole, "DiskError", () => Effect.succeed(false)))
-    ? target
-    : undefined;
+  return yield* Effect.catchTag(isWhole, "DiskError", () => Effect.succeed(false));
 });

@@ -1,62 +1,5 @@
-import * as Schema from "effect/Schema";
-
-/**
- * One thing that went wrong. `path` is null when it is the whole card or drive.
- *
- * On the card: `unreadable`; `notAFile` (a link or a device, never followed);
- * `changed`, `vanished` or `appeared` while copying; `readDifferently` (two
- * reads of the card gave different bytes).
- *
- * On a copy: `differs` from the card; `missing`; `unreadable`; `taken` (another
- * file has the name, or one that differs only by case); `nameRefused`; `tooBig`
- * for FAT; `noRoom`; `readOnly`; `stopped` (the drive failed or went away);
- * `onCard`; `sameFolder` as another destination; `badManifest`.
- */
-export const Problem = Schema.Struct({
-  path: Schema.NullOr(Schema.String),
-  what: Schema.Literals([
-    "appeared",
-    "badManifest",
-    "changed",
-    "differs",
-    "missing",
-    "nameRefused",
-    "noRoom",
-    "notAFile",
-    "onCard",
-    "readDifferently",
-    "readOnly",
-    "sameFolder",
-    "stopped",
-    "taken",
-    "tooBig",
-    "unreadable",
-    "vanished",
-  ]),
-});
-export type Problem = typeof Problem.Type;
-
-/** Why a card must not be formatted yet. */
-export const Doubt = Schema.TaggedUnion({
-  /** Something on the card isn't proven to be in the copies. */
-  Card: { problems: Schema.NonEmptyArray(Problem) },
-  /** Enough copies match, but we can't tell whether their drives are separate. */
-  DrivesUnknown: { separate: Schema.Int, wanted: Schema.Number },
-  /** Everything matches, but the OS may have answered from memory instead of the drives. */
-  MaybeFromMemory: { separate: Schema.Int, wanted: Schema.Number },
-  /** No files. A card that didn't mount looks like this too. */
-  NothingFound: {},
-  /** Too few separate drives hold a copy that matches. */
-  TooFewDrives: { separate: Schema.Int, wanted: Schema.Number },
-});
-export type Doubt = typeof Doubt.Type;
-
-/** `SafeToFormat` is only ever made by `judge`. Everything else says why not. */
-export const Verdict = Schema.TaggedUnion({
-  DoNotFormat: { doubts: Schema.NonEmptyArray(Doubt) },
-  SafeToFormat: { drives: Schema.Int, files: Schema.Int },
-});
-export type Verdict = typeof Verdict.Type;
+import { Doubt, Verdict } from "../../shared/cards";
+import type { Problem } from "../../shared/cards";
 
 interface Copy {
   /** The physical disks it is on. Empty when we can't tell. */
@@ -72,6 +15,7 @@ interface Copy {
 interface Evidence {
   readonly card: {
     readonly disks: readonly string[];
+    /** How many a copy has to match. None when the card has only the system's own. */
     readonly files: number;
     readonly problems: readonly Problem[];
     readonly readDirectly: boolean;
@@ -117,9 +61,7 @@ const doubtDrives = (matching: readonly Copy[], card: Evidence["card"], wanted: 
 };
 
 export const judge = (evidence: Evidence) => {
-  const { card, copies } = evidence;
-  // Asking for none still takes one, and NaN is never reached.
-  const wanted = Math.max(evidence.wanted, 1);
+  const { card, copies, wanted } = evidence;
   const matching = copies.filter(
     (copy) => copy.problems.length === 0 && copy.matching === card.files,
   );
