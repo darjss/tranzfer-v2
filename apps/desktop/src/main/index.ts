@@ -1,0 +1,97 @@
+import { join } from "node:path";
+
+import { app, ipcMain, Menu } from "electron";
+import * as Effect from "effect/Effect";
+import * as FiberSet from "effect/FiberSet";
+import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
+import * as Schema from "effect/Schema";
+
+import { INTENT } from "../shared/channels";
+import { Account, Intent } from "../shared/snapshot";
+import { AccountHolder } from "./account";
+import { Engine } from "./engine";
+import { Shell } from "./shell";
+import { setStartAtLogin, startsAtLogin } from "./start-at-login";
+import { View } from "./view";
+import { isOurs, lockDown, registerScheme } from "./window";
+
+const PRODUCTION = "https://tranzfer.app";
+
+// vite.config.ts writes the server the build was made for. Only a dev run reads
+// the environment: a packaged app that did would send its session anywhere.
+const { origin, host } = new URL(
+  app.isPackaged ? BUILD_SERVER : (process.env.TRANZFER_SERVER ?? BUILD_SERVER),
+);
+const production = origin === PRODUCTION;
+
+// Another server gets its own folder, so neither its session, its database nor
+// the single-instance lock mixes with production's.
+if (!production) {
+  app.setPath("userData", join(app.getPath("appData"), `Tranzfer ${host.replaceAll(":", "-")}`));
+}
+
+const decodeIntent = Schema.decodeUnknownOption(Intent);
+
+const Intents = Layer.effectDiscard(
+  Effect.gen(function* intents() {
+    const account = yield* AccountHolder;
+    const shell = yield* Shell;
+    const view = yield* View;
+    const run = yield* FiberSet.makeRuntime();
+
+    const answer = Intent.match({
+      CancelSignIn: () => account.cancelSignIn,
+      Quit: () =>
+        Effect.sync(() => {
+          app.quit();
+        }),
+      Ready: () => shell.push,
+      SetStartAtLogin: ({ enabled }) =>
+        Effect.gen(function* changeStartAtLogin() {
+          yield* setStartAtLogin(enabled);
+          yield* view.update({ startAtLogin: yield* startsAtLogin });
+        }),
+      SignIn: () => account.signIn,
+      SignOut: () => account.signOut,
+    });
+    ipcMain.on(INTENT, (event, message) => {
+      const intent = isOurs(event.senderFrame) ? decodeIntent(message) : Option.none();
+      if (Option.isSome(intent)) {
+        run(answer(intent.value));
+      }
+    });
+  }),
+);
+
+const Main = Intents.pipe(
+  Layer.provideMerge(Shell.layer),
+  Layer.provideMerge(AccountHolder.layer(origin)),
+  Layer.provideMerge(Engine.layer(origin)),
+  Layer.provideMerge(
+    View.layer({
+      account: Account.cases.Checking.make({}),
+      engine: "starting",
+      server: production ? null : host,
+      startAtLogin: null,
+      tray: true,
+    }),
+  ),
+);
+
+registerScheme();
+if (app.requestSingleInstanceLock()) {
+  // Quitting ends the process, and Chromium ends the engine with it. SQLite's
+  // log makes that safe at any point.
+  void app.whenReady().then(() => {
+    // macOS needs its menu for Quit and Copy; elsewhere a bare window has none.
+    if (process.platform !== "darwin") {
+      Menu.setApplicationMenu(null);
+    }
+    lockDown();
+    Effect.runFork(Layer.launch(Main));
+  });
+} else {
+  // The running instance hears "second-instance" and shows its window.
+  app.quit();
+}
