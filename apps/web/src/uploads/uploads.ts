@@ -9,6 +9,15 @@ import type {
   NewFile,
   RetentionDays,
 } from "@tranzfer/contracts";
+import {
+  fingerprint,
+  isTransientUploadError,
+  partBytes,
+  putAlreadyLanded,
+  retryWhileNotUploaded,
+  s3Error,
+  uploadFailed,
+} from "@tranzfer/upload-core";
 import * as Context from "effect/Context";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
@@ -22,25 +31,14 @@ import { ApiClient } from "../api/client";
 import { MAX_TRANSPORT_RETRIES, RETRY_CAP, retryTransport, untilOnline } from "../api/retry";
 import { deliveryTitle } from "./files";
 import type { ChosenFile } from "./files";
-import { fingerprint, forget, recordConfirmed, recordUploadId, remember } from "./recovery";
+import { forget, recordConfirmed, recordUploadId, remember } from "./recovery";
 import type { RecoveryRecord } from "./recovery";
 import { ledger } from "./ledger";
 import { recoverRequest, restore, resume } from "./resume";
 import { UploadSpans } from "./spans";
 import { patchTransfer, transfers, wireWindow } from "./store";
 import { claim, letGo } from "./tabs";
-import {
-  finalizeFor,
-  isTransientUploadError,
-  partBytes,
-  putAlreadyLanded,
-  retryWhileNotUploaded,
-  s3Error,
-  signFor,
-  start,
-  toUploadRequest,
-  uploadFailed,
-} from "./transport";
+import { finalizeFor, signFor, start, toUploadRequest } from "./transport";
 import type { PresignableRequest, TransferMeta } from "./transport";
 
 // Speed counts only parts R2 acknowledged, over about the last half minute.

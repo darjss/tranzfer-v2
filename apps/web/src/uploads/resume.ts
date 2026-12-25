@@ -1,7 +1,14 @@
 import type { Uppy } from "@uppy/core";
 import type { Body } from "@uppy/core/utils";
-import { basename, partSize } from "@tranzfer/contracts";
+import { basename, partSize, UploadRequest } from "@tranzfer/contracts";
 import type { Delivery, DeliveryId, LinkToken, Transfer, TransferId } from "@tranzfer/contracts";
+import {
+  fingerprint,
+  listRemoteParts,
+  partBytes,
+  retryWhileNotUploaded,
+} from "@tranzfer/upload-core";
+import type { ListedPart } from "@tranzfer/upload-core";
 import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
@@ -9,15 +16,15 @@ import type * as FiberSet from "effect/FiberSet";
 import type { ApiClient } from "../api/client";
 import { retryTransport } from "../api/retry";
 import { chosenPath } from "./files";
+import type { VerifyReply, VerifyRequest } from "./hash.worker";
 import { ledger } from "./ledger";
-import { fingerprint, forget, readAll } from "./recovery";
+import { forget, readAll } from "./recovery";
 import type { RecoveryRecord } from "./recovery";
 import type { UploadSpans } from "./spans";
 import { patchTransfer, transfers } from "./store";
 import { claim, sendingElsewhere } from "./tabs";
-import { finalizeFor, listRemoteParts, partBytes, retryWhileNotUploaded, start } from "./transport";
+import { finalizeFor, signFor, start } from "./transport";
 import type { TransferMeta } from "./transport";
-import type { ListedPart, VerifyReply, VerifyRequest } from "./verify";
 
 // Picking transfers back up after a refresh or a closed tab: rebuild their
 // progress from the records, then reattach the files the user picks again.
@@ -218,12 +225,17 @@ export const resume = Effect.fn("Uploads.resume")(function* resume(
       // The sampled fingerprint can't see edits between samples; the parts
       // R2 holds must hash to their ETags against this file. A record with
       // no uploadId has nothing remote to verify.
-      if (problem === undefined && record.uploadId !== undefined) {
-        const remote = yield* listRemoteParts(
-          api,
-          candidate.id,
-          candidate.objectKey,
-          record.uploadId,
+      const { uploadId } = record;
+      if (problem === undefined && uploadId !== undefined) {
+        const remote = yield* listRemoteParts((partNumberMarker) =>
+          retryTransport(
+            signFor(
+              api,
+              candidate.id,
+              candidate.objectKey,
+              UploadRequest.cases.List.make({ partNumberMarker, uploadId }),
+            ),
+          ),
         );
         listed = remote === "gone" ? [] : remote;
         const heldBytes = listed.reduce((total, part) => total + part.size, 0);

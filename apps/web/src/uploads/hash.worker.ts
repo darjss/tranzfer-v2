@@ -1,5 +1,17 @@
-import { verifyParts } from "./verify";
-import type { VerifyReply, VerifyRequest } from "./verify";
+import { verifyParts } from "@tranzfer/upload-core";
+import type { ListedPart } from "@tranzfer/upload-core";
+
+export interface VerifyRequest {
+  readonly file: Blob;
+  readonly parts: readonly ListedPart[];
+  readonly partSize: number;
+}
+
+/** `checked` counts bytes hashed so far, `ok` ends the run, `failed` is a read or hash error. */
+export type VerifyReply =
+  | { readonly checked: number }
+  | { readonly ok: boolean }
+  | { readonly failed: true };
 
 // The options form of postMessage: a worker takes a transfer list, not a
 // target origin, and nothing here is transferred.

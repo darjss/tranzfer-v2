@@ -29,6 +29,7 @@ import {
   WrongPassword,
 } from "@tranzfer/contracts";
 import type { Api, RateLimitName } from "@tranzfer/contracts";
+import { UploadFailed } from "@tranzfer/upload-core";
 import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
 import * as Match from "effect/Match";
@@ -40,7 +41,6 @@ import { RpcClientError } from "effect/rpc/RpcClientError";
 import type * as RpcGroup from "effect/rpc/RpcGroup";
 
 import { bytes } from "../dashboard/format";
-import { UploadFailed } from "../uploads/failure";
 import { paidPlansOpen, supportEmail } from "../ui/support";
 
 /** Every error an Api call can fail with, middleware and transport included. */
