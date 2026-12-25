@@ -98,6 +98,45 @@ const migrations = [
      SELECT job.account, file.target, file.size, file.etag
      FROM download_file file JOIN job ON job.key = file.job
      WHERE file.state <> 'pending' AND file.target IS NOT NULL AND file.etag IS NOT NULL`,
+  // A folder is a rule for one connection: what is put in it is sent, or what
+  // they send lands in it. mount is where its disk was, so a disk that is out
+  // is never read as an empty folder. since is the newest delivery the inbox had
+  // when the rule was made, by the server's clock. An item is one name in a send
+  // folder. stamp and print say which files it was sent as, by date and by content,
+  // and inode finds one that got another name before anybody chose. arrival has every delivery that
+  // was ever a download here, so none lands by itself a second time.
+  `ALTER TABLE job ADD COLUMN mount TEXT;
+   CREATE TABLE folder (
+     key INTEGER PRIMARY KEY AUTOINCREMENT,
+     account TEXT NOT NULL,
+     kind TEXT NOT NULL CHECK (kind IN ('land', 'send')),
+     path TEXT NOT NULL,
+     mount TEXT NOT NULL,
+     connection TEXT NOT NULL,
+     person TEXT NOT NULL,
+     since INTEGER NOT NULL,
+     state TEXT NOT NULL DEFAULT 'active' CHECK (state IN ('active', 'disconnected', 'paused'))
+   ) STRICT;
+   CREATE UNIQUE INDEX folder_land ON folder (account, connection) WHERE kind = 'land';
+   CREATE UNIQUE INDEX folder_send ON folder (account, connection, path) WHERE kind = 'send';
+   CREATE TABLE folder_item (
+     key INTEGER PRIMARY KEY AUTOINCREMENT,
+     folder INTEGER NOT NULL REFERENCES folder ON DELETE CASCADE,
+     name TEXT NOT NULL,
+     state TEXT NOT NULL CHECK (state IN ('gone', 'left', 'offered', 'sent', 'waiting')),
+     inode TEXT,
+     stamp TEXT,
+     print TEXT,
+     job INTEGER REFERENCES job ON DELETE SET NULL,
+     UNIQUE (folder, name)
+   ) STRICT;
+   CREATE INDEX folder_item_job ON folder_item (job);
+   CREATE TABLE arrival (
+     account TEXT NOT NULL,
+     delivery TEXT NOT NULL,
+     PRIMARY KEY (account, delivery)
+   ) STRICT, WITHOUT ROWID;
+   INSERT INTO arrival SELECT account, delivery FROM job WHERE kind = 'download'`,
   // late remembers that the person was told, and rank is above 0 for a job
   // somebody put first. The limits are this computer's, whoever is signed in,
   // and the speeds are what its line did last, in bytes per second.

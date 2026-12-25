@@ -1,6 +1,8 @@
 import { Notification, powerSaveBlocker } from "electron";
 
 import { CardStage, Verdict } from "../shared/cards";
+import { FolderState } from "../shared/folders";
+import type { Folder } from "../shared/folders";
 import { momentWords, spanWords } from "../shared/times";
 import { JobState } from "../shared/transfers";
 import type { Arrival, Job } from "../shared/transfers";
@@ -25,7 +27,7 @@ export const trayWords = (jobs: readonly Job[], card: CardStage) => {
     return "A delivery needs you";
   }
   if (jobs.some(({ state }) => JobState.guards.Waiting(state))) {
-    return "Waiting for the connection";
+    return "Waiting to continue";
   }
   return "Nothing moving";
 };
@@ -49,8 +51,9 @@ export const announceArrivals = (
     return;
   }
   const known = new Set(before.flatMap(({ id, ready }) => (ready ? [id] : [])));
-  for (const { filesSaved, id, ready, sender, title, version } of now) {
-    if (ready && filesSaved === 0 && !known.has(id)) {
+  for (const { filesSaved, id, ready, sender, taken, title, version } of now) {
+    // One that is saved by itself is announced as a job.
+    if (ready && !taken && filesSaved === 0 && !known.has(id)) {
       const what = version === 1 ? "From" : `Version ${version} from`;
       notify(title, `${what} ${sender}. It's ready to download.`, open);
     }
@@ -71,13 +74,23 @@ export const announceCard = (before: CardStage, now: CardStage, open: () => void
   }
 };
 
-/** Tells the person about jobs that finished or stopped since the last look. */
-export const announce = (before: readonly Job[], now: readonly Job[], open: () => void) => {
+/**
+ * Tells the person about jobs that finished or stopped since the last look. Until
+ * this account's inbox was read once, a job seen for the first time is old news.
+ * After that a newer one is what a folder started, over before anybody looked, and
+ * an older one is only listed again because another row was removed.
+ */
+export const announce = (
+  before: readonly Job[],
+  now: readonly Job[],
+  settled: boolean,
+  open: () => void,
+) => {
   const last = new Map(before.map((job) => [job.key, job.state]));
+  const newest = Math.max(0, ...last.keys());
   for (const { folder, key, state, title } of now) {
     const was = last.get(key);
-    // A job this app start hasn't shown yet is old news.
-    if (was === undefined || JobState.isAnyOf([state._tag])(was)) {
+    if (was === undefined ? !settled || key < newest : JobState.isAnyOf([state._tag])(was)) {
       continue;
     }
     const body = JobState.guards.Done(state)
@@ -114,17 +127,36 @@ export const announceLate = (before: readonly Job[], now: readonly Job[], open: 
   }
 };
 
+/** Tells the person about folders that paused because a connection ended. */
+export const announceFolders = (
+  before: readonly Folder[],
+  now: readonly Folder[],
+  open: () => void,
+) => {
+  const last = new Map(before.map((folder) => [folder.key, folder.state]));
+  for (const { key, name, person, state } of now) {
+    const was = last.get(key);
+    if (
+      FolderState.guards.Disconnected(state) &&
+      was !== undefined &&
+      !FolderState.guards.Disconnected(was)
+    ) {
+      notify(`${name} is paused`, `You and ${person} are no longer connected.`, open);
+    }
+  }
+};
+
 let blocker: number | undefined;
 
 /**
  * Keeps the computer awake while bytes move, are checked or are being finished,
- * and no longer. Overnight it also stays awake while a job waits for the
- * connection: a computer that sleeps then never notices it is back.
+ * and no longer. Overnight it stays awake until the engine says the night's work
+ * is over, also while a job waits for the connection or a file in a folder isn't
+ * still yet: a computer that sleeps then never notices.
  */
 export const keepAwake = (jobs: readonly Job[], card: CardStage, overnight: boolean) => {
   const working =
-    CardStage.guards.Copying(card) ||
-    jobs.some(({ state }) => isWorking(state) || (overnight && !JobState.guards.Done(state)));
+    overnight || CardStage.guards.Copying(card) || jobs.some(({ state }) => isWorking(state));
   if (working && blocker === undefined) {
     blocker = powerSaveBlocker.start("prevent-app-suspension");
   } else if (!working && blocker !== undefined) {

@@ -6,28 +6,54 @@ import * as Option from "effect/Option";
 import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
 import * as Stream from "effect/Stream";
+import * as SubscriptionRef from "effect/SubscriptionRef";
 
+import type { Person } from "../shared/transfers";
+import { JobStore } from "./job-store";
 import { Live } from "./live";
 import { Session } from "./session";
+
+interface Known {
+  readonly deliveries: Option.Option<readonly InboxDelivery[]>;
+  readonly people: Option.Option<readonly Person[]>;
+}
+const nothing: Known = { deliveries: Option.none(), people: Option.none() };
 
 const make = Effect.gen(function* makeInbox() {
   const live = yield* Live;
   const session = yield* Session;
+  const store = yield* JobStore;
   const active = yield* Ref.make(false);
-  // None until this session's first answer. A failed poll keeps the last one.
-  const latest = yield* Ref.make(Option.none<readonly InboxDelivery[]>());
+  // Nothing until this session's first answer. A failed poll keeps the last one.
+  const latest = yield* SubscriptionRef.make(nothing);
   const wake = yield* Queue.sliding<void>(1);
+
+  const askPeople = session
+    .ask((api) => api.ListConnections())
+    .pipe(
+      Effect.map((connections) =>
+        connections.flatMap(({ email, id, name, status }): readonly Person[] =>
+          status === "connected" ? [{ id, name: name ?? email }] : [],
+        ),
+      ),
+    );
 
   const poll = Effect.gen(function* poll() {
     const asked = yield* session.principal;
     if (Option.isNone(asked)) {
       return;
     }
-    const answer = yield* Effect.option(session.ask((api) => api.ListInbox()));
+    // Who is connected matters to the window and to folders, and to nothing else.
+    const matters = (yield* Ref.get(active)) || store.folders(asked.value.id).length > 0;
+    const people = matters ? yield* Effect.option(askPeople) : Option.none();
+    const deliveries = yield* Effect.option(session.ask((api) => api.ListInbox()));
     const now = yield* session.principal;
     // Somebody else may have signed in while this was on its way.
-    if (Option.isSome(answer) && Option.isSome(now) && now.value.id === asked.value.id) {
-      yield* Ref.set(latest, answer);
+    if (Option.isSome(now) && now.value.id === asked.value.id) {
+      yield* SubscriptionRef.update(latest, (before) => ({
+        deliveries: Option.orElse(deliveries, () => before.deliveries),
+        people: Option.orElse(people, () => before.people),
+      }));
       live.changed();
     }
   });
@@ -43,25 +69,28 @@ const make = Effect.gen(function* makeInbox() {
     Stream.map(Option.map(({ principal }) => principal.id)),
     Stream.changes,
     Stream.runForEach(() =>
-      Effect.andThen(Ref.set(latest, Option.none()), Queue.offer(wake, undefined)),
+      Effect.andThen(SubscriptionRef.set(latest, nothing), Queue.offer(wake, undefined)),
     ),
     Effect.forkScoped,
   );
 
   return {
+    askPeople,
     /** Somebody is looking at the window, or no longer is. */
     attend: (watched: boolean) => Ref.set(active, watched),
+    /** What is known after each poll. */
+    changes: SubscriptionRef.changes(latest),
     find: (id: DeliveryId) =>
-      Effect.map(Ref.get(latest), (list) =>
-        Option.getOrElse(list, () => []).find((delivery) => delivery.id === id),
+      Effect.map(SubscriptionRef.get(latest), ({ deliveries }) =>
+        Option.getOrElse(deliveries, () => []).find((delivery) => delivery.id === id),
       ),
-    latest: Ref.get(latest),
+    latest: SubscriptionRef.get(latest),
     /** Asks now instead of at the next poll. */
     look: Effect.asVoid(Queue.offer(wake, undefined)),
   };
 });
 
-/** What people sent the signed-in account, as of the last poll. */
+/** What people sent the signed-in account, and who they are, as of the last poll. */
 export class Inbox extends Context.Service<Inbox, Effect.Success<typeof make>>()(
   "tranzfer/desktop/Inbox",
 ) {

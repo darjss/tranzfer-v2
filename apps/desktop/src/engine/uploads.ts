@@ -457,6 +457,9 @@ const make = Effect.gen(function* makeUploads() {
     return uploadId;
   });
 
+  const unsent = (file: UploadFile) =>
+    store.parts(file.job, file.id).reduce((left, { size }) => left - size, file.size);
+
   /** One file from wherever it stands to complete, or to the reason it isn't. */
   const sendFile = Effect.fn("Uploads.file")(function* sendFile(
     file: UploadFile,
@@ -487,6 +490,9 @@ const make = Effect.gen(function* makeUploads() {
       }
     }
     const begun = stored === undefined ? file.upload_id : yield* copyStored(file, source, stored);
+    if (stored !== undefined) {
+      live.wontCopy(file.job, unsent(file));
+    }
     // Copying makes a small file multipart too. It stays that way, so a PUT and
     // a multipart upload never both write one object.
     if (isSinglePut(file.size) && begun === null) {
@@ -538,7 +544,8 @@ const make = Effect.gen(function* makeUploads() {
           DeliveryNotRevivable: blocked("unknown"),
           DeliveryRefused: blocked("refused"),
           OverPlanLimit: blocked("plan"),
-          RateLimited: blocked("rate"),
+          // A send folder reaches the limit with nobody there to press Retry.
+          RateLimited: () => Effect.fail(new Stalled({ reason: "rate" })),
           RecipientNotConnected: blocked("people"),
           RetentionNotInPlan: blocked("plan"),
         }),
@@ -592,6 +599,12 @@ const make = Effect.gen(function* makeUploads() {
       const files = store.uploads(job.key).filter(({ state }) => state !== "complete");
       const stored =
         files.length === 0 ? new Map<TransferId, StoredFile>() : yield* storedFiles(job);
+      live.expectCopies(
+        job.key,
+        files
+          .filter(({ id, state }) => stored.has(id) && state !== "completing")
+          .reduce((total, file) => total + unsent(file), 0),
+      );
       // Side by side, so hashing never holds up what has to be sent.
       const lanes = [
         files.filter(({ id }) => !stored.has(id)),

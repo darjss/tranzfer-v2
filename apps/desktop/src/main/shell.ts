@@ -12,12 +12,15 @@ import * as Stream from "effect/Stream";
 
 import { CardStage } from "../shared/cards";
 import { SNAPSHOT } from "../shared/channels";
+import type { Folder } from "../shared/folders";
+import { Account } from "../shared/snapshot";
 import type { Arrival, Job } from "../shared/transfers";
 import { AccountHolder } from "./account";
 import {
   announce,
   announceArrivals,
   announceCard,
+  announceFolders,
   announceLate,
   keepAwake,
   trayWords,
@@ -71,6 +74,7 @@ export class Shell extends Context.Service<
       let quitting = false;
       let tray: Tray | undefined;
       let window: BrowserWindow | undefined;
+      let folders: readonly Folder[] = [];
       let inbox: readonly Arrival[] | null = null;
       let jobs: readonly Job[] = [];
       let card: CardStage = CardStage.cases.Choosing.make({ stopped: false });
@@ -200,16 +204,25 @@ export class Shell extends Context.Service<
       powerMonitor.on("resume", () => run(account.recheck));
 
       yield* Stream.runForEach(view.changes, (snapshot) => {
+        const settled = inbox !== null;
+        if (snapshot.folders !== folders) {
+          announceFolders(folders, snapshot.folders, () => run(open));
+          ({ folders } = snapshot);
+        }
         if (snapshot.inbox !== inbox) {
           announceArrivals(inbox, snapshot.inbox, () => run(open));
           ({ inbox } = snapshot);
         }
         const { stage } = snapshot.cards;
         if (snapshot.jobs !== jobs || stage !== card) {
-          announce(jobs, snapshot.jobs, () => run(open));
+          announce(jobs, snapshot.jobs, settled, () => run(open));
           announceLate(jobs, snapshot.jobs, () => run(open));
           announceCard(card, stage, () => run(open));
-          keepAwake(snapshot.jobs, stage, snapshot.pace?.overnight === true);
+          keepAwake(
+            snapshot.jobs,
+            stage,
+            snapshot.pace?.overnight === true && Account.guards.SignedIn(snapshot.account),
+          );
           ({ jobs } = snapshot);
           card = stage;
           // Rebuilding an open menu closes it, so only when the words change.

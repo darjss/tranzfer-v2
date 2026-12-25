@@ -19,6 +19,7 @@ import type { CannotSend, Scanned } from "../shared/transfers";
 import { copyCard } from "./cards/copy-card";
 import { disksOf } from "./cards/drives";
 import { Downloads } from "./downloads";
+import { Folders } from "./folders";
 import { Inbox } from "./inbox";
 import { JobStore } from "./job-store";
 import { Jobs } from "./jobs";
@@ -40,6 +41,7 @@ const SCAN_REPORT_GAP = "100 millis";
 const Handlers = EngineRpc.toLayer(
   Effect.gen(function* engineHandlers() {
     const downloads = yield* Downloads;
+    const folders = yield* Folders;
     const inbox = yield* Inbox;
     const jobs = yield* Jobs;
     const local = yield* LocalDatabase;
@@ -50,7 +52,10 @@ const Handlers = EngineRpc.toLayer(
     const copying = yield* Semaphore.make(1);
     return EngineRpc.of({
       Act: ({ action, key }) => jobs.act(key, action),
+      ActOnFolder: ({ action, key }) => folders.act(key, action),
+      AddFolder: ({ connection, kind, path }) => folders.add(kind, path, connection),
       Attend: ({ active }) => inbox.attend(active),
+      ChooseItem: ({ choice, folder, items }) => folders.choose(folder, items, choice),
       CopyCard: (input) =>
         // The window shows the newest, so a slow reader skips the rest.
         Stream.callback<typeof CardReport.Type>(
@@ -104,17 +109,7 @@ const Handlers = EngineRpc.toLayer(
             title,
           })),
         ),
-      ListPeople: () =>
-        current
-          .ask((api) => api.ListConnections())
-          .pipe(
-            Effect.map((connections) =>
-              connections.flatMap(({ email, id, name, status }) =>
-                status === "connected" ? [{ id, name: name ?? email }] : [],
-              ),
-            ),
-            Effect.orElseSucceed(() => null),
-          ),
+      ListPeople: () => Effect.orElseSucceed(inbox.askPeople, () => null),
       Restore: ({ session }) =>
         server.me(session).pipe(
           Effect.tap(local.remember),
@@ -172,7 +167,7 @@ const Handlers = EngineRpc.toLayer(
             Effect.andThen(current.end),
           ),
       Wake: ({ fresh }) => Effect.andThen(inbox.look, jobs.wake(fresh)),
-      Watch: () => jobs.status,
+      Watch: () => folders.status,
       Where: ({ key }) => Effect.map(jobs.where(key), (path) => path ?? null),
     });
   }),
@@ -210,6 +205,7 @@ const MainProtocol = Layer.effect(
 
 const Engine = RpcServer.layer(EngineRpc).pipe(
   Layer.provide([Handlers, MainProtocol]),
+  Layer.provide(Folders.layer),
   Layer.provide(Jobs.layer),
   Layer.provide([Downloads.layer, Uploads.layer]),
   Layer.provide([Inbox.layer, Pace.layer]),

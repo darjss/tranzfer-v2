@@ -1,7 +1,6 @@
 import { ConnectionId, DeliveryId, DeliveryRefusal } from "@tranzfer/contracts";
 import * as Schema from "effect/Schema";
 
-import { Pace } from "./pace";
 import { ProjectReport, ScanProgress } from "./projects";
 
 /**
@@ -61,8 +60,8 @@ export const JobState = Schema.TaggedUnion({
   Moving: { bytesPerSecond: Schema.Finite, inFlight: Schema.Finite },
   Paused: {},
   Stopped: { file: Schema.NullOr(Schema.String), problem: Problem },
-  /** Continues by itself. `offline`: no connection. `busy`: a server had a bad moment. */
-  Waiting: { reason: Schema.Literals(["busy", "offline"]) },
+  /** Continues by itself. `offline`: no connection. `busy`: a server had a bad moment. `rate`: too many deliveries for now. */
+  Waiting: { reason: Schema.Literals(["busy", "offline", "rate"]) },
 });
 export type JobState = typeof JobState.Type;
 
@@ -133,17 +132,6 @@ export const Arrival = Schema.Struct({
   version: Schema.Int,
 });
 export type Arrival = typeof Arrival.Type;
-
-/** What the engine reports, at most twice a second. */
-export const EngineStatus = Schema.Struct({
-  /** Null until this session's first answer. */
-  inbox: Schema.NullOr(Schema.Array(Arrival)),
-  jobs: Schema.Array(Job),
-  pace: Pace,
-  /** False until main hands over a session, and again once the server refused it. */
-  signedIn: Schema.Boolean,
-});
-export type EngineStatus = typeof EngineStatus.Type;
 
 export const JobAction = Schema.Literals(["cancel", "first", "pause", "resume", "retry"]);
 export type JobAction = typeof JobAction.Type;

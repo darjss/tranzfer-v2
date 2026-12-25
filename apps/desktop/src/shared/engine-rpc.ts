@@ -1,4 +1,5 @@
 import {
+  ConnectionId,
   DeliveryId,
   DesktopExchange,
   Principal,
@@ -10,9 +11,10 @@ import * as Rpc from "effect/rpc/Rpc";
 import * as RpcGroup from "effect/rpc/RpcGroup";
 
 import { CardReport, DriveCount } from "./cards";
-import { LimitChange } from "./pace";
+import { CannotUseFolder, Folder, FolderAction, FolderChoice, FolderKind } from "./folders";
+import { LimitChange, Pace } from "./pace";
 import { ListedFile, ProjectHelp, ScanProgress } from "./projects";
-import { CannotSend, EngineStatus, JobAction, Person, Picked, Scanned } from "./transfers";
+import { Arrival, CannotSend, Job, JobAction, Person, Picked, Scanned } from "./transfers";
 
 /** The server turned the one-time code down. */
 export class SignInRefused extends Schema.TaggedError<
@@ -30,6 +32,20 @@ export class Unreachable extends Schema.TaggedError<
 // was last handed, in memory only. After a restart it has none and says so
 // (`EngineStatus.signedIn`), and main restores it again.
 const Session = Schema.String;
+
+/** What the engine reports, at most twice a second. */
+export const EngineStatus = Schema.Struct({
+  folders: Schema.Array(Folder),
+  /** Null until this session's first answer. */
+  inbox: Schema.NullOr(Schema.Array(Arrival)),
+  jobs: Schema.Array(Job),
+  pace: Pace,
+  /** Who this account is connected to. Null until it was asked. */
+  people: Schema.NullOr(Schema.Array(Person)),
+  /** False until main hands over a session, and again once the server refused it. */
+  signedIn: Schema.Boolean,
+});
+export type EngineStatus = typeof EngineStatus.Type;
 
 /** What main asks the engine process. Both ends decode with these schemas. */
 export class EngineRpc extends RpcGroup.make(
@@ -88,6 +104,22 @@ export class EngineRpc extends RpcGroup.make(
   // Stores a download of a delivery in the inbox and starts it.
   Rpc.make("Download", {
     payload: Schema.Struct({ delivery: DeliveryId, folder: Schema.String }),
+  }),
+  // Stores a rule for a folder a person picked, and starts following it.
+  Rpc.make("AddFolder", {
+    error: CannotUseFolder,
+    payload: Schema.Struct({ connection: ConnectionId, kind: FolderKind, path: Schema.String }),
+  }),
+  Rpc.make("ActOnFolder", {
+    payload: Schema.Struct({ action: FolderAction, key: Schema.Int }),
+  }),
+  // What to do with items a send folder offers. Only the ones the person saw.
+  Rpc.make("ChooseItem", {
+    payload: Schema.Struct({
+      choice: FolderChoice,
+      folder: Schema.Int,
+      items: Schema.Array(Schema.Int),
+    }),
   }),
   // What the file manager should point at. Null when nothing of it is there.
   Rpc.make("Where", {
