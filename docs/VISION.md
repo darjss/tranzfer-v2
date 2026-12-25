@@ -178,7 +178,7 @@ Web is how people find out Tranzfer works. Desktop is why they stay. The web pro
 
 Cloud-drive sync. Public file hosting. Project management. Digital asset management. Mounted network filesystems. A review tool. A chat app. A social network. An "AI-powered" anything.
 
-And no desktop app, network or automation platform before real transfers prove people want them. Building the cathedral before anyone has walked through the door is the most comfortable way to fail, and it is always tempting.
+And no network or automation platform before real transfers prove people want them. Desktop stopped waiting for that proof on 2026-12-25; the transport it carries still has to earn every claim. Building the cathedral before anyone has walked through the door is the most comfortable way to fail, and it is always tempting.
 
 ## The end state
 

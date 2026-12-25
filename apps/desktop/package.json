@@ -1,0 +1,38 @@
+{
+  "name": "@tranzfer/desktop",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Tranzfer desktop application.",
+  "homepage": "https://tranzfer.app",
+  "license": "MIT",
+  "type": "module",
+  "main": "dist/main/index.mjs",
+  "scripts": {
+    "build": "vp build && vp pack",
+    "dev": "vp run build && electron .",
+    "package": "vp run build && electron-builder --publish never",
+    "prepare": "panda codegen",
+    "smoke": "node scripts/smoke.ts"
+  },
+  "devDependencies": {
+    "@fontsource-variable/archivo": "^5.3.0",
+    "@fontsource/ibm-plex-mono": "^5.3.0",
+    "@pandacss/dev": "2.1.1",
+    "@pandacss/preset-base": "2.1.1",
+    "@pandacss/preset-panda": "2.1.1",
+    "@solidjs/vite-plugin": "3.0.0-next.47",
+    "@solidjs/web": "catalog:",
+    "@tranzfer/contracts": "workspace:*",
+    "@tranzfer/theme": "workspace:*",
+    "@types/node": "catalog:",
+    "effect": "catalog:",
+    "electron": "45.8.2",
+    "electron-builder": "26.18.0",
+    "solid-js": "catalog:",
+    "typescript": "catalog:",
+    "vite": "catalog:",
+    "vite-plus": "catalog:"
+  },
+  "desktopName": "tranzfer.desktop",
+  "productName": "Tranzfer"
+}

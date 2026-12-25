@@ -1,0 +1,91 @@
+import { DatabaseSync } from "node:sqlite";
+
+import { Principal } from "@tranzfer/contracts";
+import * as Context from "effect/Context";
+import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
+import * as Schema from "effect/Schema";
+
+// One entry per schema version, applied in order. user_version counts how many
+// this file has. Never edit an entry that shipped; add the next one.
+const migrations = [
+  `CREATE TABLE account (
+     only INTEGER PRIMARY KEY CHECK (only = 1),
+     id TEXT NOT NULL,
+     email TEXT NOT NULL,
+     name TEXT NOT NULL,
+     image TEXT
+   ) STRICT`,
+];
+
+const decodePrincipal = Schema.decodeUnknownEffect(Principal);
+const UserVersion = Schema.Struct({ user_version: Schema.Int });
+
+const migrate = (db: DatabaseSync) => {
+  const { user_version: version } = Schema.decodeUnknownSync(UserVersion)(
+    db.prepare("PRAGMA user_version").get(),
+  );
+  if (version > migrations.length) {
+    throw new Error(
+      `The local database is version ${version}; this app knows ${migrations.length}`,
+    );
+  }
+  for (const [index, statement] of migrations.entries()) {
+    if (index >= version) {
+      db.exec(`BEGIN IMMEDIATE; ${statement}; PRAGMA user_version = ${index + 1}; COMMIT`);
+    }
+  }
+  return migrations.length;
+};
+
+/**
+ * The engine's own SQLite file, which nothing else opens. A failure here is a
+ * defect: the engine exits and main restarts it.
+ */
+export class LocalDatabase extends Context.Service<
+  LocalDatabase,
+  {
+    readonly account: Effect.Effect<Option.Option<Principal>>;
+    readonly forget: Effect.Effect<void>;
+    readonly remember: (principal: Principal) => Effect.Effect<void>;
+    readonly schemaVersion: number;
+  }
+>()("tranzfer/desktop/LocalDatabase") {
+  static readonly layer = (file: string) =>
+    Layer.effect(
+      LocalDatabase,
+      Effect.gen(function* localDatabase() {
+        const db = yield* Effect.acquireRelease(
+          Effect.sync(() => new DatabaseSync(file)),
+          (open) =>
+            Effect.sync(() => {
+              open.close();
+            }),
+        );
+        db.exec("PRAGMA journal_mode = WAL");
+        const schemaVersion = migrate(db);
+        const read = db.prepare("SELECT id, email, name, image FROM account");
+        const write = db.prepare(
+          "INSERT OR REPLACE INTO account (only, id, email, name, image) VALUES (1, ?, ?, ?, ?)",
+        );
+        const remove = db.prepare("DELETE FROM account");
+        return LocalDatabase.of({
+          account: Effect.suspend(() =>
+            Option.match(Option.fromNullishOr(read.get()), {
+              onNone: () => Effect.succeedNone,
+              onSome: (row) => Effect.asSome(Effect.orDie(decodePrincipal(row))),
+            }),
+          ),
+          forget: Effect.sync(() => {
+            remove.run();
+          }),
+          remember: ({ email, id, image, name }) =>
+            Effect.sync(() => {
+              write.run(id, email, name, image);
+            }),
+          schemaVersion,
+        });
+      }),
+    );
+}

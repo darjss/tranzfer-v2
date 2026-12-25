@@ -21,6 +21,7 @@ Disallow: /rpc
 Disallow: /d/
 Disallow: /r/
 Disallow: /deliveries
+Disallow: /desktop/
 Disallow: /sign-in
 
 User-agent: *
@@ -30,6 +31,7 @@ Disallow: /rpc
 Disallow: /d/
 Disallow: /r/
 Disallow: /deliveries
+Disallow: /desktop/
 Disallow: /sign-in
 
 Sitemap: https://tranzfer.app/sitemap.xml

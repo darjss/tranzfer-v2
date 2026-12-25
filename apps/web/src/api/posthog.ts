@@ -66,7 +66,14 @@ if (live) {
       maskAllInputs: true,
       maskAttributeFn: maskAttribute,
       // Also masks the page URLs replay records: meta events, $url_changed, $pageview.
-      maskCapturedNetworkRequestFn: (request) => ({ ...request, name: scrub(request.name) }),
+      // Bodies never go: a project setting can turn them on, and ours hold signed
+      // URLs, link tokens and the desktop app's sign-in code.
+      maskCapturedNetworkRequestFn: (request) => ({
+        ...request,
+        name: scrub(request.name),
+        requestBody: undefined,
+        responseBody: undefined,
+      }),
       maskTextSelector: "*",
     },
     ui_host: "https://us.posthog.com",

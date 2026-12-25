@@ -43,6 +43,7 @@ peerDependencyRules:
   allowedVersions:
     vite: "*"
 allowBuilds:
+  electron-winstaller: false
   esbuild: true
   "@parcel/watcher": false
   msgpackr-extract: false

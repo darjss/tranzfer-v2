@@ -1,0 +1,43 @@
+appId: app.tranzfer.desktop
+copyright: Tranzfer
+directories:
+  output: release
+# vite.config.ts bundles everything the app imports, so no node_modules ship.
+files:
+  - assets
+  - dist
+  - "!node_modules"
+  - package.json
+icon: assets/icon.png
+artifactName: ${productName}-${version}-${os}-${arch}.${ext}
+# No update feed: installed copies don't update themselves (docs/STACK.md).
+publish: null
+
+# The binary runs only this app: not as Node, not with a debugger, and not from
+# a folder somebody unpacked next to the archive.
+electronFuses:
+  runAsNode: false
+  enableNodeOptionsEnvironmentVariable: false
+  enableNodeCliInspectArguments: false
+  enableEmbeddedAsarIntegrityValidation: true
+  onlyLoadAppFromAsar: true
+  # Flipping fuses breaks the signature macOS needs to start an arm64 binary.
+  resetAdHocDarwinSignature: true
+
+# Signing turns on when the environment has CSC_LINK and CSC_KEY_PASSWORD, and
+# notarization when it has the APPLE_* set. Without them the builds are unsigned.
+mac:
+  category: public.app-category.productivity
+  target: [dmg, zip]
+win:
+  target: nsis
+linux:
+  category: Utility
+  executableName: tranzfer
+  maintainer: Tranzfer <support@tranzfer.app>
+  syncDesktopName: true
+  synopsis: Send files with Tranzfer
+  target: [AppImage, deb]
+# The default adds --no-sandbox to every start.
+appImage:
+  executableArgs: []
