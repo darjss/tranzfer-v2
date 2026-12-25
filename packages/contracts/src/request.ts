@@ -104,10 +104,16 @@ export const RequestTransferPayload = Schema.Struct({
 });
 
 /** Unknown, tampered, closed and expired request links all look the same. */
-export class RequestNotFound extends Schema.TaggedError<RequestNotFound>()("RequestNotFound", {}) {}
+export class RequestNotFound extends Schema.TaggedError<
+  RequestNotFound,
+  { readonly brand: unique symbol }
+>()("RequestNotFound", {}) {}
 
 /**
  * The request or its owner has no room for these files. The uploader is not
  * told which, or how much space the owner has.
  */
-export class RequestFull extends Schema.TaggedError<RequestFull>()("RequestFull", {}) {}
+export class RequestFull extends Schema.TaggedError<
+  RequestFull,
+  { readonly brand: unique symbol }
+>()("RequestFull", {}) {}

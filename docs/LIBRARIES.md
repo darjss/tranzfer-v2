@@ -2,7 +2,7 @@
 
 Read this before you search `node_modules` or the web for how a library works. Each section says where the library's docs and types are installed, then lists mistakes agents made more than once. Installed code beats this file, the skills and the reference checkouts. When one of them is wrong, fix it in the PR that finds out.
 
-Checked on 2026-10-12 against effect 4.0.1, solid-js and @solidjs/web 2.0.0-rc.13, alchemy 2.0.0-beta.81, drizzle-orm and drizzle-kit 1.0.0-rc.5-ab785fc, Panda 2.1.1, vite-plus 1.0.0 and better-auth 1.7.7. Manifests hold the current versions.
+Checked on 2026-12-25 against effect 4.2.2, solid-js and @solidjs/web 2.0.6, alchemy 2.0.0-beta.88, drizzle-orm and drizzle-kit 1.0.0-rc.5, Panda 2.8.0, vite-plus 1.12.0 and better-auth 1.7.32. Manifests hold the current versions.
 
 ## Finding installed source
 
@@ -17,7 +17,9 @@ Read `node_modules/effect/AGENTS.md`, then the examples in `node_modules/effect/
 
 Types are the flat `node_modules/effect/dist/*.d.ts` (there is no `dist/dts`); sources are in `node_modules/effect/src`. Subpath modules are `effect/rpc`, `effect/http`, `effect/sql`, `effect/cli`, `effect/observability`, `effect/encoding/Base64Url` and `effect/encoding/Hex`.
 
-Other packages: `@effect/platform-node` in `apps/api`, `@effect/sql-d1` in `packages/db` and `@effect/vitest` for tests, all on the catalog's `effect` version. `@effect/tsgo` 0.48.1 is the typecheck and language service, set under `plugins` in each `tsconfig.json`; its rules are listed in `node_modules/@effect/tsgo/README.md`.
+Other packages: `@effect/platform-node` in `apps/api`, `@effect/sql-d1` in `packages/db` and `@effect/vitest` for tests, all on the catalog's `effect` version.
+
+`vp check` type-checks and runs the type-aware rules on tsrs, the Rust port of TypeScript 7 that Vite+ bundles. Despite its name, `@effect/tsgo` is where the `effecttsgo/*` rules and presets come from (listed in `node_modules/@effect/tsgo/README.md`). The root `prepare` script copies its Effect-patched tsrs and Oxlint over the stock ones. The same README lists the tsrs and Oxlint versions it supports, so bump it together with `vite-plus`, `oxlint` and `@oxlint/plugins`. An Effect mistake can show up twice: as `effecttsgo(...)`, and as `typescript(TS377xxx)` from the language-service plugin in `tsconfig.json`. `vp check` reports only on files Oxlint lints; `effect-tsgo tsrs --noEmit` checks a whole program.
 
 Names that moved since 4.0.0-rc. The old form fails or does not exist.
 
@@ -42,18 +44,19 @@ Names that moved since 4.0.0-rc. The old form fails or does not exist.
 - `Effect.promise` turns a rejection into a defect, and `Effect.ignore` does not catch defects. Use `Effect.tryPromise` with a handler when the promise can reject.
 - `ConfigProvider.fromEnv` treats an empty string as missing, so `Config.option(Config.String("X"))` is `None` for `X=`. Pass `preserveEmptyStrings: true` to keep it, as Alchemy's Worker runtime provider does.
 - In `Effect.gen`, write `return yield* new MyError(...)` and make every branch return a value. That satisfies both the `missingReturnYieldStar` check and the `consistent-return` lint.
-- `strictEffectProvide` flags `Effect.provide` outside an entry point. The 19 warnings in `vp check` are entry points and tests. Do not add more.
+- `strictEffectProvide` flags `Effect.provide` outside an entry point. `lint.config.ts` turns it off where layers are meant to be provided.
 - Row defaults such as `createdAt` come from SQL `unixepoch`, which `TestClock` does not move. Pass times from `Clock.currentTimeMillis` when a test compares against them.
 - Run scratch scripts inside a workspace so they resolve the pinned `effect`. From `/tmp`, bun picked up another copy and failed with missing exports.
 
 ## Solid 2
 
-Read `apps/web/node_modules/solid-js/CHEATSHEET.md` first. It matches the installed rc.13; the skill's `references/` target rc.8. Types are in `apps/web/node_modules/solid-js/types` and `apps/web/node_modules/@solidjs/web/types`. Repair guides for diagnostic codes are in `apps/web/node_modules/solid-js/skills/reactivity-diagnostics/SKILL.md` and `apps/web/node_modules/@solidjs/diagnostics/skills/agent-loops/SKILL.md`. `@solidjs/router` is 2.0.0-next.35 and `@solidjs/meta` is 1.0.0-next.2; neither ships docs beyond a README.
+Read `apps/web/node_modules/solid-js/CHEATSHEET.md` first. It matches the installed version; the skill's `references/` target 2.0.0-rc.8. Types are in `apps/web/node_modules/solid-js/types` and `apps/web/node_modules/@solidjs/web/types`. Repair guides for diagnostic codes are in `apps/web/node_modules/solid-js/skills/reactivity-diagnostics/SKILL.md` and `apps/web/node_modules/@solidjs/diagnostics/skills/agent-loops/SKILL.md`. `@solidjs/router` and `@solidjs/meta` ship no docs beyond a README.
 
 - `createEffect(compute, apply)` takes two functions. Lint names the replacement for each removed `solid-js` import. The cheatsheet's "What changed from 1.x" lists the rest: `onMount` is `onSettled`, `on()` and `createComputed` are gone, `ErrorBoundary` is `Errored`.
 - `<For each>` rows are plain values and the index is an accessor. With `keyed={false}` or `keyed={fn}` the row is an accessor. `<Show>` and `<Match>` function children get an accessor unless `keyed`. Read an accessor in JSX, a memo or an effect, never at the top of the callback.
 - A list rebuilt from fresh objects on every change trips `HOT_SCOPE_TIME`. Project it by id with `createProjection(fn, [], { name })` (see `apps/web/src/marketing/PriceCalculator.tsx`). Adding `keyed` did not help.
 - `<Dynamic>` is deprecated. Use `dynamic(() => Component)`. `clientOnly(() => import(...))` renders only the fallback on the server (see `apps/web/src/App.tsx`).
+- `apps/web/src/middleware.ts` functions take `(event, next)`, typed `StartMiddleware` from `@solidjs/vite-plugin`. `FetchMiddleware` in `@solidjs/web` still describes the older `(request, next)`; it type-checks in an array and then fails at runtime.
 - `@solidjs/meta` has no `MetaProvider`. Import `Title`, `Meta`, `Link` directly.
 - The `solid/reactivity` lint wants `onClick={() => props.dismiss()}`, not `onClick={props.dismiss}`.
 - Effect reads and mutations go through `docs/SOLID-EFFECT-BINDING.md`. `Schema.Class` instances do not survive Solid's SSR serializer; send `Schema.Struct` data.
@@ -75,6 +78,8 @@ Diagnostics in component tests (`captureArtifact` from `@solidjs/diagnostics`):
 
 - `toHaveNoDiagnostics()` filters by code and ignores severity, so an `info` record fails it. `OPTIMISTIC_REVERTED` is `info` and fires for the documented `createOptimistic(false)` saving flag. Tests allow it with a comment.
 - `HOT_SCOPE_TIME` is a wall-clock budget of 8 ms of compute per 1000 ms window that shared CI runners overshoot at random. `apps/web/vitest-setup.ts` turns it off for every `captureArtifact` (#183). Do not restructure markup to satisfy it.
+- When an action settles, Solid runs each reader of its optimistic flag once more, often with nothing changed. Budget for that extra run.
+- `flush()` after a store write in the test's setup. An unflushed write lands after the mount and shows up as re-runs with no cause.
 - Pick `maxReruns` by running once with a large budget, reading `artifact.attribution.reruns.length`, then setting the budget to that count.
 
 ## Alchemy
@@ -103,7 +108,7 @@ State lives in a Cloudflare Secrets Store. A token without Secrets Store access 
 
 ## drizzle and D1
 
-`drizzle-orm` and `drizzle-kit` are pinned to `1.0.0-rc.5-ab785fc` in the pnpm catalog because Alchemy peers on that exact version. A different version puts a second Alchemy in the lockfile. Source is in `packages/db/node_modules`; docs are at https://orm.drizzle.team/llms.txt.
+`drizzle-orm` and `drizzle-kit` are pinned to `1.0.0-rc.5` in the pnpm catalog because Alchemy peers on that exact version. A different version puts a second Alchemy in the lockfile. Source is in `packages/db/node_modules`; docs are at https://orm.drizzle.team/llms.txt.
 
 - Generate migrations with `cd packages/db && vp run generate --name <slug>`. `vp run generate -- --name x` fails with "Unrecognized options" because Vite+ forwards the literal `--`.
 - Migration folders are timestamped and each `snapshot.json` names its parents in `prevIds`. Two branches that migrate in parallel fork the chain. `vp exec drizzle-kit check` reports the fork. Delete your folder with `git rm -r` and generate again after rebasing; never edit `snapshot.json`.
@@ -137,10 +142,11 @@ Docs are local: `node_modules/vite-plus/docs` and `node_modules/vite-plus/AGENTS
 
 ## Uppy
 
-Source is `apps/web/node_modules/@uppy/{core,aws-s3}/lib`. `patches/@uppy__aws-s3@6.2.2.patch` adds `partConcurrency` (default 1) and makes `ListParts` follow `NextPartNumberMarker`; `docs/STACK.md` mentions only the second. Port it with pnpm's patch flow on every Uppy bump.
+Source is `apps/web/node_modules/@uppy/{core,aws-s3}/lib`. Since `@uppy/aws-s3` 6.4 Uppy sends parts in parallel and follows `ListParts` pages itself, so our old patch is gone.
 
-- `apps/web/src/uploads/uploads.ts` sets `partConcurrency` to 6 because R2 speaks HTTP/1.1 and Chromium opens six connections per origin. Six fill them; more would queue behind the same connections.
-- `uppy.upload()` retries every errored file on the instance (`Uppy.js:1491`), not only the one you asked about.
+- `apps/web/src/uploads/uploads.ts` sets `limit` to 6, for all files and parts together, because R2 speaks HTTP/1.1 and Chromium opens six connections per origin. Six fill them; more would queue behind the same connections.
+- `uppy.upload()` retries every errored file on the instance (`Uppy.js:1583`), not only the one you asked about.
+- When `ListParts` answers `NoSuchUpload`, Uppy asks for a new multipart upload and sends the file again from zero. `sign` in `uploads.ts` refuses that `Create`, so the file fails as `gone` (RELIABILITY.md: never restart silently). Recheck this on every Uppy bump.
 
 ## Better Auth
 

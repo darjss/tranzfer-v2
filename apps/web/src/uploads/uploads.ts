@@ -10,6 +10,7 @@ import type {
   RetentionDays,
 } from "@tranzfer/contracts";
 import {
+  deviceFailed,
   fingerprint,
   isTransientUploadError,
   partBytes,
@@ -48,7 +49,7 @@ const SPEED_WINDOW_MS = 30_000;
 // R2's S3 endpoint is HTTP/1.1, so Chromium opens at most 6 connections to
 // it, and each part stream tops out near 18 MiB/s. Six parts fill those
 // connections: 92 MiB/s against 62 at four (bench/upload, 10 GiB on staging).
-// A second big file's parts wait a few seconds for a free connection.
+// All files share the six, so a second big file's parts wait for a free one.
 const PART_CONCURRENCY = 6;
 
 const make = Effect.gen(function* makeUploads() {
@@ -84,6 +85,11 @@ const make = Effect.gen(function* makeUploads() {
     if (entry !== undefined && "uploadId" in request && entry.uploadId !== request.uploadId) {
       entry.uploadId = request.uploadId;
       yield* recordUploadId(entry.transferId, request.uploadId);
+    }
+    // When ListParts says the upload is gone, Uppy starts a new one from zero.
+    // That must never happen silently, so the file fails as "gone" instead.
+    if (Predicate.isTagged(upload, "Create") && entry?.uploadId !== undefined) {
+      return yield* uploadFailed({ status: 404 });
     }
     const signed = yield* retryTransport(signFor(api, entry?.transferId, request.key, upload));
     if (Predicate.isTagged(upload, "Complete") && entry !== undefined) {
@@ -145,7 +151,7 @@ const make = Effect.gen(function* makeUploads() {
         allowedMetaFields: [],
         generateObjectKey: (file) => file.meta.objectKey,
         getChunkSize: ({ size }) => partSize(size),
-        partConcurrency: PART_CONCURRENCY,
+        limit: PART_CONCURRENCY,
         // A file bigger than one part is multipart so finalize can seal its
         // key (see RELIABILITY.md). A smaller one is a single guarded PUT:
         // one sign and one request instead of three of each. A resumed file
@@ -384,28 +390,31 @@ const make = Effect.gen(function* makeUploads() {
       // All or nothing: the delivery exists, but if any file can't be queued
       // none will upload. Drop what landed and cancel the delivery, so no row
       // is left whose Retry has no file behind it.
-      yield* Effect.try(() => {
-        for (const { file, path } of files) {
-          const transfer = byPath.get(path);
-          if (transfer === undefined) {
-            continue;
+      yield* Effect.try({
+        catch: deviceFailed,
+        try: () => {
+          for (const { file, path } of files) {
+            const transfer = byPath.get(path);
+            if (transfer === undefined) {
+              continue;
+            }
+            patchTransfer(transfer.id, { phase: "queued" });
+            claim(transfer.id);
+            ledger.entry(transfer.id, transfer.objectKey).token = token;
+            const fileId = uppy.addFile({
+              data: file,
+              meta: {
+                deliveryId: delivery.id,
+                objectKey: transfer.objectKey,
+                relativePath: transfer.objectKey,
+                transferId: transfer.id,
+              },
+              name: file.name,
+              type: file.type,
+            });
+            added.push({ fileId, size: transfer.size, transferId: transfer.id });
           }
-          patchTransfer(transfer.id, { phase: "queued" });
-          claim(transfer.id);
-          ledger.entry(transfer.id, transfer.objectKey).token = token;
-          const fileId = uppy.addFile({
-            data: file,
-            meta: {
-              deliveryId: delivery.id,
-              objectKey: transfer.objectKey,
-              relativePath: transfer.objectKey,
-              transferId: transfer.id,
-            },
-            name: file.name,
-            type: file.type,
-          });
-          added.push({ fileId, size: transfer.size, transferId: transfer.id });
-        }
+        },
       }).pipe(
         Effect.catch((error) =>
           Effect.gen(function* dropQueued() {

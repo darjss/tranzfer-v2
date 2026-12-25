@@ -37,7 +37,7 @@ export const SendDeliveryEmailPayload = Schema.Struct({
 });
 
 /** Only a delivery that is ready and unexpired has a link worth emailing. */
-export class DeliveryNotShareable extends Schema.TaggedError<DeliveryNotShareable>()(
-  "DeliveryNotShareable",
-  {},
-) {}
+export class DeliveryNotShareable extends Schema.TaggedError<
+  DeliveryNotShareable,
+  { readonly brand: unique symbol }
+>()("DeliveryNotShareable", {}) {}

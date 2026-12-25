@@ -1,38 +1,25 @@
-# pnpm settings for this project. The Solid packages release in lockstep
-# and templates track them closely; exclude the whole family from any
-# minimumReleaseAge policy so fresh Solid releases install immediately.
-#
-# NOTE: this exclusion is a temporary measure for the Solid 2.0 prerelease
-# cycle (frequent lockstep releases where new floors would otherwise fail
-# under an age policy). It should be removed once Solid 2.0 is stable —
-# at that point a caret range nearly always contains an age-satisfying
-# release and the policy can protect these packages like any other.
 packages:
   - apps/*
   - e2e
   - infra
   - packages/*
-minimumReleaseAgeExclude:
-  - solid-js
-  - "@solidjs/*"
 catalog:
-  vite: npm:@voidzero-dev/vite-plus-core@1.0.0
-  vite-plus: 1.0.0
-  solid-js: 2.0.0-rc.13
-  "@solidjs/web": 2.0.0-rc.13
-  "@solidjs/diagnostics": 2.0.0-rc.13
+  vite: npm:@voidzero-dev/vite-plus-core@8.4.5000
+  vite-plus: 1.12.0
+  solid-js: 2.0.6
+  "@solidjs/web": 2.0.6
+  "@solidjs/diagnostics": 2.0.6
   effect: 4.2.2
   "@effect/platform-node": 4.2.2
   "@effect/vitest": 4.2.2
   "@effect/sql-d1": 4.2.2
   "@effect/sql-sqlite-do": 4.2.2
-  # vite-plus 1.0.0 bundles vitest 5.0.1. A second copy splits the test runner.
-  vitest: 5.0.1
-  typescript: 7.0.2
-  "@types/node": 26.6.4
-  "@cloudflare/workers-types": 5.20261006.1
-  drizzle-orm: 1.0.0-rc.5-ab785fc
-  drizzle-kit: 1.0.0-rc.5-ab785fc
+  # vite-plus 1.12.0 bundles vitest 5.1.2. A second copy splits the test runner.
+  vitest: 5.1.2
+  "@types/node": 26.6.12
+  "@cloudflare/workers-types": 5.20261117.1
+  drizzle-orm: 1.0.0-rc.5
+  drizzle-kit: 1.0.0-rc.5
 overrides:
   vitest: "catalog:"
   vite@*: "catalog:"
@@ -49,5 +36,14 @@ allowBuilds:
   msgpackr-extract: false
   workerd: true
   core-js: false
-patchedDependencies:
-  "@uppy/aws-s3@6.2.2": patches/@uppy__aws-s3@6.2.2.patch
+# 0.80.0 came out on 2026-12-24, under pnpm's one-day minimum age. It is the first
+# release that supports Oxlint 1.99. Delete this list on the next bump.
+minimumReleaseAgeExclude:
+  - "@effect/tsgo-darwin-arm64@0.80.0"
+  - "@effect/tsgo-darwin-x64@0.80.0"
+  - "@effect/tsgo-linux-arm64@0.80.0"
+  - "@effect/tsgo-linux-arm@0.80.0"
+  - "@effect/tsgo-linux-x64@0.80.0"
+  - "@effect/tsgo-win32-arm64@0.80.0"
+  - "@effect/tsgo-win32-x64@0.80.0"
+  - "@effect/tsgo@0.80.0"

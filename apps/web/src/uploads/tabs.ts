@@ -1,3 +1,4 @@
+import { deviceFailed } from "@tranzfer/upload-core";
 import * as Effect from "effect/Effect";
 
 // One Web Lock per transfer this tab is sending. Other tabs read the held
@@ -26,13 +27,18 @@ export const letGo = (transferId: string) => {
 };
 
 /** Ids of the transfers another live tab is sending. */
-export const sendingElsewhere = Effect.tryPromise(async () => {
-  const snapshot = await navigator.locks.query();
-  return new Set(
-    (snapshot.held ?? [])
-      .flatMap(({ name }) => (name?.startsWith(PREFIX) === true ? [name.slice(PREFIX.length)] : []))
-      .filter((transferId) => !release.has(transferId)),
-  );
+export const sendingElsewhere = Effect.tryPromise({
+  catch: deviceFailed,
+  try: async () => {
+    const snapshot = await navigator.locks.query();
+    return new Set(
+      (snapshot.held ?? [])
+        .flatMap(({ name }) =>
+          name?.startsWith(PREFIX) === true ? [name.slice(PREFIX.length)] : [],
+        )
+        .filter((transferId) => !release.has(transferId)),
+    );
+  },
 }).pipe(
   // No Web Locks (an insecure context) reads as no other tab, the old behavior.
   Effect.catch(() => Effect.succeed(new Set<string>())),

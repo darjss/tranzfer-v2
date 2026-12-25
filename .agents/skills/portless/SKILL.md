@@ -8,7 +8,7 @@ description: Start and debug Tranzfer local URLs through Portless. Use when runn
 # Portless in this repo
 
 Named hosts are the local app. Ports behind the proxy are ephemeral. Installed
-docs: `node_modules/portless/README.md`. Pin is `portless@0.15.6`.
+docs: `node_modules/portless/README.md`. Pin is `portless@0.19.0`.
 
 ## Start
 

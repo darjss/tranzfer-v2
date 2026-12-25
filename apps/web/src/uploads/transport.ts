@@ -68,7 +68,10 @@ export const start = (
   fileId: string,
   transferId: TransferId,
 ) =>
-  Effect.tryPromise(async () => await uppy.retryUpload(fileId)).pipe(
+  Effect.tryPromise({
+    catch: () => uploadFailed({}),
+    try: async () => await uppy.retryUpload(fileId),
+  }).pipe(
     Effect.catch(() =>
       Effect.andThen(
         Effect.sync(() => {

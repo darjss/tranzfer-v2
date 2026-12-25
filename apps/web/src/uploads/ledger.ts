@@ -23,8 +23,8 @@ interface Entry {
   // sends. Its calls go to the token-bound RPCs.
   token: LinkToken | undefined;
   readonly transferId: TransferId;
-  // The upload id already persisted; a new multipart upload for the same
-  // transfer records again.
+  // The upload id already persisted. Once set, no second multipart upload is
+  // signed for the transfer.
   uploadId: string | undefined;
 }
 

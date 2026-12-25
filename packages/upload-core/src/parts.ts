@@ -53,10 +53,14 @@ export const listRemoteParts = Effect.fn("Uploads.listRemoteParts")(function* li
   let marker: number | undefined;
   for (;;) {
     const signed = yield* sign(marker);
-    const response = yield* Effect.tryPromise(
-      async () => await fetch(signed.url, { headers: signed.headers }),
-    );
-    const xml = yield* Effect.tryPromise(async () => await response.text());
+    const response = yield* Effect.tryPromise({
+      catch: () => uploadFailed({ code: "NETWORK" }),
+      try: async () => await fetch(signed.url, { headers: signed.headers }),
+    });
+    const xml = yield* Effect.tryPromise({
+      catch: () => uploadFailed({ code: "NETWORK" }),
+      try: async () => await response.text(),
+    });
     if (response.status === 404 || xml.includes("NoSuchUpload")) {
       return "gone" as const;
     }

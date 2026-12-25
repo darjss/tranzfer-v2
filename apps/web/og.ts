@@ -28,7 +28,7 @@ interface Node {
 type Child = Node | string | (Node | string)[];
 
 const el = (type: string, style: Style, children?: Child): Node => ({
-  props: { children, style: { display: "flex", ...style } },
+  props: { children, style: { boxSizing: "border-box", display: "flex", ...style } },
   type,
 });
 

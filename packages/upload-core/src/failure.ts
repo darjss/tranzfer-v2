@@ -11,6 +11,10 @@ export class UploadFailed extends Data.TaggedError("UploadFailed")<{
   readonly status: number | undefined;
 }> {}
 
+/** Something on this device refused: a file read, IndexedDB, Web Locks or the folder picker. */
+export class DeviceFailed extends Data.TaggedError("DeviceFailed")<{ readonly cause: unknown }> {}
+export const deviceFailed = (cause: unknown) => new DeviceFailed({ cause });
+
 // Uppy's S3 errors aren't exported, and their names don't survive
 // minification (S3Error sets name from new.target), so match on fields:
 // S3NetworkError carries code "NETWORK", S3ServiceError a numeric status.

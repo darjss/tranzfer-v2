@@ -10,8 +10,5 @@
   },
   "dependencies": {
     "effect": "catalog:"
-  },
-  "devDependencies": {
-    "typescript": "catalog:"
   }
 }

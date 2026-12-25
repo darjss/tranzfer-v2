@@ -25,18 +25,24 @@ export type Connection = typeof Connection.Type;
  * The caller can't send this invite, whoever it is for. `self`: it is their
  * own address. `unverified`: their own address isn't verified.
  */
-export class InviteRefused extends Schema.TaggedError<InviteRefused>()("InviteRefused", {
+export class InviteRefused extends Schema.TaggedError<
+  InviteRefused,
+  { readonly brand: unique symbol }
+>()("InviteRefused", {
   reason: Schema.Literals(["self", "unverified"]),
 }) {}
 
 /** The caller has no open invite with this id. Its sender may have withdrawn it. */
-export class InviteNotFound extends Schema.TaggedError<InviteNotFound>()("InviteNotFound", {}) {}
+export class InviteNotFound extends Schema.TaggedError<
+  InviteNotFound,
+  { readonly brand: unique symbol }
+>()("InviteNotFound", {}) {}
 
 /**
  * A new delivery names someone the caller isn't connected to, so nothing was
  * created. It never says who ended the connection, or that they blocked.
  */
-export class RecipientNotConnected extends Schema.TaggedError<RecipientNotConnected>()(
-  "RecipientNotConnected",
-  {},
-) {}
+export class RecipientNotConnected extends Schema.TaggedError<
+  RecipientNotConnected,
+  { readonly brand: unique symbol }
+>()("RecipientNotConnected", {}) {}

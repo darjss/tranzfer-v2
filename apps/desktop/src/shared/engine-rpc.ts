@@ -4,10 +4,16 @@ import * as Rpc from "effect/rpc/Rpc";
 import * as RpcGroup from "effect/rpc/RpcGroup";
 
 /** The server turned the one-time code down. */
-export class SignInRefused extends Schema.TaggedError<SignInRefused>()("SignInRefused", {}) {}
+export class SignInRefused extends Schema.TaggedError<
+  SignInRefused,
+  { readonly brand: unique symbol }
+>()("SignInRefused", {}) {}
 
 /** Tranzfer didn't answer, or answered with a failure of its own. */
-export class Unreachable extends Schema.TaggedError<Unreachable>()("Unreachable", {}) {}
+export class Unreachable extends Schema.TaggedError<
+  Unreachable,
+  { readonly brand: unique symbol }
+>()("Unreachable", {}) {}
 
 // The session cookie, `name=value`. Main keeps it and hands it over per call,
 // so an engine that restarts has nothing to recover.

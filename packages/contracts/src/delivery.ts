@@ -175,16 +175,16 @@ export const Delivery = Schema.Struct({
 export type Delivery = typeof Delivery.Type;
 
 /** The id is taken by a delivery or transfer whose contents differ from this request. */
-export class DeliveryConflict extends Schema.TaggedError<DeliveryConflict>()(
-  "DeliveryConflict",
-  {},
-) {}
+export class DeliveryConflict extends Schema.TaggedError<
+  DeliveryConflict,
+  { readonly brand: unique symbol }
+>()("DeliveryConflict", {}) {}
 
 /** Missing, or owned by someone else; the two look the same. */
-export class DeliveryNotFound extends Schema.TaggedError<DeliveryNotFound>()(
-  "DeliveryNotFound",
-  {},
-) {}
+export class DeliveryNotFound extends Schema.TaggedError<
+  DeliveryNotFound,
+  { readonly brand: unique symbol }
+>()("DeliveryNotFound", {}) {}
 
 export const DeliveryRefusal = Schema.TaggedUnion({
   DuplicatePath: { path: Schema.String },
@@ -200,7 +200,10 @@ export const DeliveryRefusal = Schema.TaggedUnion({
  * `PathUnsafe`: a backslash, a control character, or an empty, `.` or `..`
  * folder name. `DuplicatePath`: two paths that differ only by case.
  */
-export class DeliveryRefused extends Schema.TaggedError<DeliveryRefused>()("DeliveryRefused", {
+export class DeliveryRefused extends Schema.TaggedError<
+  DeliveryRefused,
+  { readonly brand: unique symbol }
+>()("DeliveryRefused", {
   reason: DeliveryRefusal,
 }) {}
 

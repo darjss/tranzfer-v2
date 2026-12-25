@@ -37,9 +37,9 @@ function Files(props: { deliveryId: DeliveryId; filesSaved: number }) {
   const runtime = useContext(RuntimeContext);
   const listed = createMemo(
     () => {
-      const { deliveryId, filesSaved } = props;
-      // A poll that counts more saved files means the labels here are old.
-      void filesSaved;
+      // Reading filesSaved reruns this: a poll that counts more saved files
+      // means the labels here are old.
+      const { deliveryId, filesSaved: _filesSaved } = props;
       return runEffect(ApiClient.use((api) => retryTransport(api.ListInboxFiles({ deliveryId }))));
     },
     { name: "Inbox.files" },
