@@ -55,7 +55,11 @@ const Intents = Layer.effectDiscard(
         }),
       Ready: () => shell.push,
       Reveal: ({ key }) => transfers.reveal(key),
-      Send: ({ people, retentionDays }) => transfers.send(people, retentionDays),
+      Send: ({ neededBy, people, retentionDays }) =>
+        transfers.send(people, retentionDays, neededBy),
+      SetLimits: ({ limits }) => transfers.setLimits(limits),
+      SetNeededBy: ({ at, key }) => transfers.setNeededBy(key, at),
+      SetOvernight: ({ on }) => transfers.setOvernight(on),
       SetStartAtLogin: ({ enabled }) =>
         Effect.gen(function* changeStartAtLogin() {
           yield* setStartAtLogin(enabled);
@@ -85,6 +89,8 @@ const Main = Intents.pipe(
       engine: "starting",
       inbox: null,
       jobs: [],
+      onBattery: false,
+      pace: null,
       server: production ? null : host,
       startAtLogin: null,
       tray: true,

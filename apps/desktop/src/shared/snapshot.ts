@@ -1,6 +1,7 @@
 import { ConnectionId, DeliveryId, RetentionDays } from "@tranzfer/contracts";
 import * as Schema from "effect/Schema";
 
+import { Limits, Pace } from "./pace";
 import { Arrival, Draft, Job, JobAction } from "./transfers";
 
 /** Why the app is signed out, when it isn't simply that nobody signed in. */
@@ -44,6 +45,9 @@ export const Snapshot = Schema.Struct({
   /** Null until Tranzfer first answered. */
   inbox: Schema.NullOr(Schema.Array(Arrival)),
   jobs: Schema.Array(Job),
+  onBattery: Schema.Boolean,
+  /** Null until the engine first answered. */
+  pace: Schema.NullOr(Pace),
   /** The server's host, when it isn't production. */
   server: Schema.NullOr(Schema.String),
   /** Null where this build can't register itself, such as a dev run. */
@@ -68,7 +72,14 @@ export const Intent = Schema.TaggedUnion({
   Ready: {},
   /** Shows a finished download in the file manager. Nothing is ever opened. */
   Reveal: { key: Schema.Int },
-  Send: { people: Schema.Array(ConnectionId), retentionDays: RetentionDays },
+  Send: {
+    neededBy: Schema.NullOr(Schema.Int),
+    people: Schema.Array(ConnectionId),
+    retentionDays: RetentionDays,
+  },
+  SetLimits: { limits: Limits },
+  SetNeededBy: { at: Schema.NullOr(Schema.Int), key: Schema.Int },
+  SetOvernight: { on: Schema.Boolean },
   SetStartAtLogin: { enabled: Schema.Boolean },
   SignIn: {},
   SignOut: {},

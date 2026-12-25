@@ -28,13 +28,15 @@ import {
   openPart,
   writeFully,
 } from "./landing";
+import type { Mark } from "./lane";
 import { Live } from "./live";
+import { Pace } from "./pace";
 import { Session } from "./session";
 import { sourceOf } from "./source";
 import { answered, Blocked, eachOf, retryQuickly, Stalled } from "./trouble";
 import { watched } from "./watched";
 
-/** Files at once for the whole engine, one connection each, as the web saves a folder. */
+/** As many as there are streams (pace.ts). */
 const FILES = 3;
 // How much a crash may cost: everything up to here is on the disk and in the row.
 const CHECKPOINT_BYTES = 64 * 1024 * 1024;
@@ -60,11 +62,11 @@ const verify = async (handle: FileHandle, size: number, etag: string) => {
 };
 
 const make = Effect.gen(function* makeDownloads() {
+  const { download: lane } = yield* Pace;
   const inbox = yield* Inbox;
   const live = yield* Live;
   const session = yield* Session;
   const store = yield* JobStore;
-  const streams = yield* Semaphore.make(FILES);
   // Making folders and picking names happen one at a time in the whole engine.
   const naming = yield* Semaphore.make(1);
 
@@ -99,6 +101,7 @@ const make = Effect.gen(function* makeDownloads() {
     file: DownloadFile,
     handle: FileHandle,
     folder: string,
+    mark: Mark,
   ) {
     const [signed] = yield* Effect.all([sign(file), tellStarted(file)], {
       concurrency: "unbounded",
@@ -114,6 +117,7 @@ const make = Effect.gen(function* makeDownloads() {
       store.setBytes(file, upTo);
       live.inFlight(file.job, safe - upTo);
       live.confirmed(file.job, upTo - safe);
+      lane.confirmed(mark, upTo - safe);
       safe = upTo;
       safeAt = Date.now();
     };
@@ -163,6 +167,10 @@ const make = Effect.gen(function* makeDownloads() {
         const { value } = chunk;
         if (at + value.byteLength > file.size) {
           throw new Stalled({ reason: "refused" });
+        }
+        // Not reading on is what slows the sender down.
+        for (let left = value.byteLength; left > 0;) {
+          left -= await lane.take(left, signal, beat);
         }
         await onDisk(file.path, async () => {
           await writeFully(handle, value, at);
@@ -257,6 +265,7 @@ const make = Effect.gen(function* makeDownloads() {
     Effect.fn("Downloads.file")(
       function* saveFile(stale: DownloadFile) {
         const file = current(stale);
+        const mark = lane.mark();
         if (yield* recover(file)) {
           store.setSaved(file);
           return;
@@ -285,7 +294,7 @@ const make = Effect.gen(function* makeDownloads() {
               yield* disk(file.path, async () => {
                 await checkSpace(folder, file.size - file.bytes, file.path);
               });
-              yield* receive(file, handle, folder);
+              yield* receive(file, handle, folder, mark);
             }
             live.show(file.job, JobState.cases.Checking.make({}));
             const result = yield* disk(file.path, async () => {
@@ -312,9 +321,11 @@ const make = Effect.gen(function* makeDownloads() {
             }),
           )
           .pipe(Effect.uninterruptible);
+        // Checking takes its time as well, and the next file will need it again.
+        lane.confirmed(mark, 0);
         yield* moving(file.job);
       },
-      streams.withPermits(1),
+      (saving, { job }) => lane.stream(job)(saving),
       retryQuickly,
     );
 

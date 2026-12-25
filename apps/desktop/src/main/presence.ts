@@ -1,5 +1,6 @@
 import { Notification, powerSaveBlocker } from "electron";
 
+import { momentWords, spanWords } from "../shared/times";
 import { JobState } from "../shared/transfers";
 import type { Arrival, Job } from "../shared/transfers";
 
@@ -73,11 +74,38 @@ export const announce = (before: readonly Job[], now: readonly Job[], open: () =
   }
 };
 
+/** Tells the person about a delivery that was on time at the last look and no longer is. */
+export const announceLate = (before: readonly Job[], now: readonly Job[], open: () => void) => {
+  const last = new Map(before.map((job) => [job.key, job]));
+  for (const { arrival, key, late, neededBy, state, title, ways } of now) {
+    const was = last.get(key);
+    // Whoever chose this time just now sees the answer in the window.
+    if (!late || neededBy === null || was?.late !== false || was.neededBy !== neededBy) {
+      continue;
+    }
+    if (JobState.guards.Done(state)) {
+      continue;
+    }
+    const time = momentWords(neededBy);
+    const body =
+      arrival === null || neededBy <= Date.now()
+        ? `It was needed by ${time} and isn't done yet.`
+        : `It won't be done by ${time}. It's going to be about ${spanWords(arrival - neededBy)} late.`;
+    notify(title, ways.length > 0 ? `${body} Open Tranzfer to see what helps.` : body, open);
+  }
+};
+
 let blocker: number | undefined;
 
-/** Keeps the computer awake while bytes move, are checked or are being finished, and no longer. */
-export const keepAwake = (jobs: readonly Job[]) => {
-  const working = jobs.some(({ state }) => isWorking(state));
+/**
+ * Keeps the computer awake while bytes move, are checked or are being finished,
+ * and no longer. Overnight it also stays awake while a job waits for the
+ * connection: a computer that sleeps then never notices it is back.
+ */
+export const keepAwake = (jobs: readonly Job[], overnight: boolean) => {
+  const working = jobs.some(
+    ({ state }) => isWorking(state) || (overnight && !JobState.guards.Done(state)),
+  );
   if (working && blocker === undefined) {
     blocker = powerSaveBlocker.start("prevent-app-suspension");
   } else if (!working && blocker !== undefined) {

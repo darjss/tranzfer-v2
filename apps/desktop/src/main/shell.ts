@@ -13,7 +13,7 @@ import * as Stream from "effect/Stream";
 import { SNAPSHOT } from "../shared/channels";
 import type { Arrival, Job } from "../shared/transfers";
 import { AccountHolder } from "./account";
-import { announce, announceArrivals, keepAwake, trayWords } from "./presence";
+import { announce, announceArrivals, announceLate, keepAwake, trayWords } from "./presence";
 import { startedHidden, startsAtLogin } from "./start-at-login";
 import { Transfers } from "./transfers";
 import { View } from "./view";
@@ -173,7 +173,8 @@ export class Shell extends Context.Service<
         }
         if (snapshot.jobs !== jobs) {
           announce(jobs, snapshot.jobs, () => run(open));
-          keepAwake(snapshot.jobs);
+          announceLate(jobs, snapshot.jobs, () => run(open));
+          keepAwake(snapshot.jobs, snapshot.pace?.overnight === true);
           jobs = snapshot.jobs;
           // Rebuilding an open menu closes it, so only when the words change.
           if (words !== trayWords(jobs)) {

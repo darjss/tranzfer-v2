@@ -11,14 +11,16 @@ import * as Result from "effect/Result";
 import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
 
+import type { Limits } from "../shared/pace";
 import { JobState } from "../shared/transfers";
-import type { EngineStatus, Job, JobAction, Problem } from "../shared/transfers";
+import type { EngineStatus, Job, JobAction, Problem, Way } from "../shared/transfers";
 import { Downloads } from "./downloads";
 import { Inbox } from "./inbox";
 import { JobStore } from "./job-store";
 import type { JobRow } from "./job-store";
 import { nameOf } from "./landing";
 import { Live } from "./live";
+import { Pace } from "./pace";
 import { Session } from "./session";
 import { Uploads } from "./uploads";
 
@@ -28,6 +30,31 @@ const REFUSALS = 5;
 /** At most two reports a second, however fast parts land. */
 const REPORT_GAP = "500 millis";
 const LISTED_DONE = 10;
+/** Time passes for a job that is paused or stuck, too. */
+const LOOK_AGAIN = "15 seconds";
+/** An estimate wobbles by about this much. Being late starts beyond it and ends at none. */
+const WOBBLE = 0.1;
+const LEAST_WOBBLE_MS = 5 * 60_000;
+/** Less than this sooner is not worth offering. */
+const WORTHWHILE_MS = 60_000;
+
+/** What decides when a job is done: how much is left, and whose turn it is. */
+interface Queued extends Pick<JobRow, "key" | "kind" | "rank"> {
+  readonly left: number;
+}
+
+const isLate = (job: JobRow, arrival: number | null) => {
+  const { late, needed_by: by } = job;
+  const now = Date.now();
+  if (by === null || now >= by) {
+    return by !== null;
+  }
+  if (arrival === null) {
+    return late === 1;
+  }
+  const wobble = Math.max((arrival - now) * WOBBLE, LEAST_WOBBLE_MS);
+  return arrival > by + (late === 1 ? 0 : wobble);
+};
 
 // These can solve themselves: the disk comes back, the file is moved back. The
 // row says why it waits, and looking again is cheap.
@@ -43,6 +70,7 @@ const make = Effect.gen(function* makeJobs() {
   const downloads = yield* Downloads;
   const inbox = yield* Inbox;
   const live = yield* Live;
+  const pace = yield* Pace;
   const session = yield* Session;
   const store = yield* JobStore;
   const uploads = yield* Uploads;
@@ -169,6 +197,19 @@ const make = Effect.gen(function* makeJobs() {
     Effect.forkScoped,
   );
 
+  yield* Effect.flatMap(session.principal, (principal) =>
+    Effect.sync(() => {
+      if (
+        Option.isSome(principal) &&
+        store.jobs(principal.value.id).some(({ state }) => state !== "done")
+      ) {
+        // The hours of a limit may have begun or ended.
+        pace.changed();
+        live.changed();
+      }
+    }),
+  ).pipe(Effect.delay(LOOK_AGAIN), Effect.forever, Effect.forkScoped);
+
   const stateOf = (job: JobRow): JobState => {
     switch (job.state) {
       case "active": {
@@ -192,20 +233,80 @@ const make = Effect.gen(function* makeJobs() {
     }
   };
 
-  const summary = (job: JobRow): Job => ({
-    ...store.totals(job),
-    folder: job.folder === null ? null : nameOf(job.folder),
-    key: job.key,
-    kind: job.kind,
-    people: job.sender === null ? job.people.map(({ name }) => name) : [job.sender],
-    state: stateOf(job),
-    title: job.title,
-  });
+  const queued = (job: JobRow): Queued => {
+    const { bytes, confirmed } = store.totals(job);
+    return { key: job.key, kind: job.kind, left: bytes - confirmed, rank: job.rank };
+  };
+
+  /** The bytes that go through before a job is done: its own and those of others on the way. */
+  const workFor = (job: Queued, queue: readonly Queued[]) => {
+    // A file that is being received keeps its stream to the end, so a download
+    // without one waits. Uploads take turns part by part.
+    const waits = job.kind === "download" && !pace.download.isServed(job.key);
+    return queue
+      .filter(({ key, kind }) => key !== job.key && kind === job.kind)
+      .reduce((total, other) => {
+        if (waits || other.rank > job.rank) {
+          return total + other.left;
+        }
+        // Side by side they move the same amount, until the smaller one is through.
+        return other.rank < job.rank ? total : total + Math.min(other.left, job.left);
+      }, job.left);
+  };
+
+  /** What gets a late job done sooner, of the things a person can do here. */
+  const waysFor = (job: Queued, work: number, arrival: number): readonly Way[] => {
+    const helps = (sooner: number | null) => sooner === null || sooner < arrival - WORTHWHILE_MS;
+    const first = pace.arrival(job.kind, job.left);
+    const unlimited = pace.arrival(job.kind, work, false);
+    return [
+      ...(work > job.left && helps(first) ? [{ arrival: first, how: "first" } as const] : []),
+      ...(pace.isLimited(job.kind) && helps(unlimited)
+        ? [{ arrival: unlimited, how: "unlimited" } as const]
+        : []),
+    ];
+  };
+
+  const summary = (job: JobRow, queue: readonly Queued[]): Job => {
+    const over = job.state === "done" || job.state === "cancelling";
+    const own = queued(job);
+    const work = workFor(own, queue);
+    const arrival = over ? null : pace.arrival(job.kind, work);
+    const late = over ? job.late === 1 : isLate(job, arrival);
+    if (late !== (job.late === 1)) {
+      store.setLate(job.key, late);
+    }
+    return {
+      ...store.totals(job),
+      arrival,
+      folder: job.folder === null ? null : nameOf(job.folder),
+      key: job.key,
+      kind: job.kind,
+      late,
+      neededBy: job.needed_by,
+      people: job.sender === null ? job.people.map(({ name }) => name) : [job.sender],
+      state: stateOf(job),
+      title: job.title,
+      ways:
+        arrival !== null && job.needed_by !== null && arrival > job.needed_by
+          ? waysFor(own, work, arrival)
+          : [],
+    };
+  };
 
   // Newest first. Everything unfinished shows; finished ones only lately.
   const status = Effect.gen(function* status() {
     const principal = yield* session.principal;
     const rows = Option.match(principal, { onNone: () => [], onSome: ({ id }) => store.jobs(id) });
+    // An overnight run is over when nothing is left that goes on by itself.
+    if (
+      Option.isSome(principal) &&
+      pace.settings().overnight &&
+      !rows.some(({ state }) => state === "active" || state === "cancelling")
+    ) {
+      pace.setOvernight(false);
+    }
+    const queue = rows.filter(({ state }) => state === "active").map(queued);
     let done = 0;
     const listed = rows.filter((job) => job.state !== "done" || (done += 1) <= LISTED_DONE);
     // A delivery that is a job here has its own row already.
@@ -229,7 +330,8 @@ const make = Effect.gen(function* makeJobs() {
     );
     return {
       inbox: Option.getOrNull(waiting),
-      jobs: listed.map(summary),
+      jobs: listed.map((job) => summary(job, queue)),
+      pace: pace.settings(),
       signedIn: Option.isSome(principal),
     } satisfies EngineStatus;
   });
@@ -253,6 +355,9 @@ const make = Effect.gen(function* makeJobs() {
                 store.setState(key, "paused");
               }
             }
+          } else if (action === "first") {
+            store.putFirst(key);
+            pace.changed();
           } else if (action === "cancel") {
             yield* FiberMap.remove(fibers, key);
             // A finished delivery leaves this list; it stays with its people.
@@ -279,6 +384,38 @@ const make = Effect.gen(function* makeJobs() {
         }).pipe(turn.withPermits(1)),
       ),
     link: (key: number) => withJob(key, (job) => Effect.succeed(job.link)),
+    /** When an upload of this size would be done if it began now. */
+    quote: Effect.fn("Jobs.quote")(function* quote(bytes: number) {
+      const principal = yield* session.principal;
+      const jobs = Option.match(principal, {
+        onNone: () => [],
+        onSome: ({ id }) => store.jobs(id),
+      });
+      const queue = jobs.filter(({ state }) => state === "active").map(queued);
+      return pace.arrival(
+        "upload",
+        workFor({ key: 0, kind: "upload", left: bytes, rank: 0 }, queue),
+      );
+    }),
+    setLimits: (limits: Limits) =>
+      Effect.sync(() => {
+        pace.setLimits(limits);
+        live.changed();
+      }),
+    setNeededBy: (key: number, at: number | null) =>
+      withJob(key, (job) =>
+        Effect.sync(() => {
+          if (job.kind === "upload") {
+            store.setNeededBy(key, at);
+            live.changed();
+          }
+        }),
+      ),
+    setOvernight: (on: boolean) =>
+      Effect.sync(() => {
+        pace.setOvernight(on);
+        live.changed();
+      }),
     /** Runs a job that was just stored. */
     start: (key: number) => withJob(key, (job) => turn.withPermit(start(key, job.account))),
     /** How everything stands, now and after each change. One reader: main. */

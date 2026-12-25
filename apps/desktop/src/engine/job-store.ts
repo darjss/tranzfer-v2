@@ -23,10 +23,16 @@ const JobRow = Schema.Struct({
   folder: Schema.NullOr(Schema.String),
   key: Schema.Int,
   kind: Schema.Literals(["download", "upload"]),
+  /** 1 once it was clear that it won't be done by `needed_by`. */
+  late: Schema.Int,
   link: Schema.NullOr(Schema.String),
+  /** When its sender needs it done. */
+  needed_by: Schema.NullOr(Schema.Int),
   people: Recipients,
   problem: Schema.NullOr(Problem),
   problem_file: Schema.NullOr(Schema.String),
+  /** Above 0 when somebody put it first. The highest goes first. */
+  rank: Schema.Int,
   retention_days: Schema.NullOr(RetentionDays),
   /** Who a download is from. */
   sender: Schema.NullOr(Schema.String),
@@ -88,6 +94,7 @@ const Totals = Schema.Struct({
 });
 
 const Key = Schema.Struct({ key: Schema.Int });
+const Rank = Schema.Struct({ key: Schema.Int, rank: Schema.Int });
 
 const make = (db: DatabaseSync) => {
   const all = <A>(row: Schema.ConstraintDecoder<A>, sql: string) => {
@@ -120,8 +127,8 @@ const make = (db: DatabaseSync) => {
   const jobAt = all(JobRow, "SELECT * FROM job WHERE key = ? AND account = ?");
   const insertJob = all(
     Key,
-    `INSERT INTO job (account, kind, delivery, title, people, retention_days, state)
-     VALUES (?, 'upload', ?, ?, ?, ?, 'active') RETURNING key`,
+    `INSERT INTO job (account, kind, delivery, title, people, retention_days, needed_by, state)
+     VALUES (?, 'upload', ?, ?, ?, ?, ?, 'active') RETURNING key`,
   );
   const insertDownload = all(
     Key,
@@ -157,6 +164,9 @@ const make = (db: DatabaseSync) => {
      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
   );
   const setState = run("UPDATE job SET state = ?, problem = ?, problem_file = ? WHERE key = ?");
+  const setLate = run("UPDATE job SET late = ? WHERE key = ?");
+  const setNeededBy = run("UPDATE job SET needed_by = ?, late = 0 WHERE key = ?");
+  const ranks = all(Rank, "SELECT key, rank FROM job WHERE rank > 0");
   const remove = run("DELETE FROM job WHERE key = ?");
   const setLink = run("UPDATE job SET link = ? WHERE key = ?");
   const setObjectKey = run("UPDATE upload_file SET object_key = ? WHERE job = ? AND id = ?");
@@ -201,10 +211,18 @@ const make = (db: DatabaseSync) => {
       title: string,
       people: readonly Person[],
       retentionDays: RetentionDays,
+      neededBy: number | null,
       files: readonly NewUploadFile[],
     ) =>
       atomically(() => {
-        const [job] = insertJob(account, delivery, title, encodeRecipients(people), retentionDays);
+        const [job] = insertJob(
+          account,
+          delivery,
+          title,
+          encodeRecipients(people),
+          retentionDays,
+          neededBy,
+        );
         if (job === undefined) {
           throw new Error("SQLite returned no key for a new job");
         }
@@ -244,6 +262,8 @@ const make = (db: DatabaseSync) => {
       `SELECT number AS partNumber, size, etag FROM upload_part
        WHERE job = ? AND file = ? ORDER BY number`,
     ),
+    putFirst: run("UPDATE job SET rank = 1 + (SELECT max(rank) FROM job) WHERE key = ?"),
+    ranks: () => new Map(ranks().map(({ key, rank }) => [key, rank])),
     remove: (key: number) => {
       remove(key);
     },
@@ -281,6 +301,13 @@ const make = (db: DatabaseSync) => {
           dropParts(job, id);
         }
       });
+    },
+    setLate: (key: number, late: boolean) => {
+      setLate(late ? 1 : 0, key);
+    },
+    /** Another time is another question, so whether it is late starts over. */
+    setNeededBy: (key: number, at: number | null) => {
+      setNeededBy(at, key);
     },
     setReported: ({ id, job }: DownloadFile) => {
       setReported(job, id);

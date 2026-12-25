@@ -77,6 +77,25 @@ const migrations = [
      state TEXT NOT NULL DEFAULT 'pending' CHECK (state IN ('pending', 'saved', 'reported')),
      PRIMARY KEY (job, id)
    ) STRICT, WITHOUT ROWID`,
+  // late remembers that the person was told, and rank is above 0 for a job
+  // somebody put first. The limits are this computer's, whoever is signed in,
+  // and the speeds are what its line did last, in bytes per second.
+  `ALTER TABLE job ADD COLUMN needed_by INTEGER;
+   ALTER TABLE job ADD COLUMN late INTEGER NOT NULL DEFAULT 0;
+   ALTER TABLE job ADD COLUMN rank INTEGER NOT NULL DEFAULT 0;
+   CREATE TABLE pace (
+     only INTEGER PRIMARY KEY CHECK (only = 1),
+     hours_from INTEGER,
+     hours_to INTEGER,
+     overnight INTEGER NOT NULL DEFAULT 0,
+     receive_mbps REAL,
+     receive_speed REAL,
+     receive_speed_at INTEGER,
+     send_mbps REAL,
+     send_speed REAL,
+     send_speed_at INTEGER
+   ) STRICT;
+   INSERT INTO pace (only) VALUES (1)`,
 ];
 
 const decodePrincipal = Schema.decodeUnknownEffect(Principal);

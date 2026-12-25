@@ -4,11 +4,13 @@ import { css } from "styled-system/css";
 
 import { Account, Intent } from "../shared/snapshot";
 import type { Notice, Snapshot } from "../shared/snapshot";
+import { JobState } from "../shared/transfers";
 import { Button } from "./Button";
 import { Inbox } from "./Inbox";
 import { Jobs } from "./Jobs";
 import { Mark } from "./Mark";
 import { Send } from "./Send";
+import { Speed } from "./Speed";
 
 const notices: Record<Notice, string> = {
   browser: "We couldn't open your browser. Try again.",
@@ -89,8 +91,24 @@ const SignedIn = (props: {
       </p>
     </Show>
     <Send draft={props.snapshot.draft} dragging={props.dragging} send={props.send} />
-    <Jobs jobs={props.snapshot.jobs} send={props.send} />
+    <Jobs
+      jobs={props.snapshot.jobs}
+      limits={props.snapshot.pace?.limits ?? null}
+      send={props.send}
+    />
     <Inbox inbox={props.snapshot.inbox} send={props.send} />
+    <Show when={props.snapshot.pace}>
+      {(pace) => (
+        <Speed
+          busy={props.snapshot.jobs.some(
+            ({ state }) => !JobState.isAnyOf(["Done", "Paused"])(state),
+          )}
+          onBattery={props.snapshot.onBattery}
+          pace={pace()}
+          send={props.send}
+        />
+      )}
+    </Show>
   </>
 );
 

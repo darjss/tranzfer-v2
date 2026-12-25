@@ -6,7 +6,8 @@ import { css } from "styled-system/css";
 import { Intent } from "../shared/snapshot";
 import { Draft } from "../shared/transfers";
 import { Button } from "./Button";
-import { bytes, cannotSendWords, files } from "./words";
+import { NeededBy } from "./NeededBy";
+import { bytes, cannotSendWords, files, promiseWords } from "./words";
 
 const quiet = css({ color: "mut", textStyle: "sm" });
 const row = css({ display: "flex", flexWrap: "wrap", gap: "3", mt: "4" });
@@ -35,6 +36,7 @@ const Choose = (props: { send: (intent: Intent) => void }) => (
 const Form = (props: { draft: typeof Draft.cases.Ready.Type; send: (intent: Intent) => void }) => {
   const [chosen, setChosen] = createSignal<readonly ConnectionId[]>([]);
   const [days, setDays] = createSignal<RetentionDays>(defaultRetentionDays);
+  const [neededBy, setNeededBy] = createSignal<number | null>(null);
   return (
     <>
       <h2 class={css({ fontSize: "17", fontWeight: "semibold", overflowWrap: "anywhere" })}>
@@ -105,6 +107,15 @@ const Form = (props: { draft: typeof Draft.cases.Ready.Type; send: (intent: Inte
           </For>
         </select>
       </label>
+      <div class={css({ mt: "3" })}>
+        <NeededBy
+          at={neededBy()}
+          onChange={(at) => {
+            setNeededBy(at);
+          }}
+        />
+        <p class={quiet}>{promiseWords(props.draft.arrival, neededBy())}</p>
+      </div>
       <p class={css({ color: "mut", mt: "2", textStyle: "sm" })}>
         {chosen().length > 0
           ? "It lands in their inbox. You also get a link to share."
@@ -115,7 +126,13 @@ const Form = (props: { draft: typeof Draft.cases.Ready.Type; send: (intent: Inte
           disabled={props.draft.sending}
           look="fill"
           onClick={() => {
-            props.send(Intent.cases.Send.make({ people: chosen(), retentionDays: days() }));
+            props.send(
+              Intent.cases.Send.make({
+                neededBy: neededBy(),
+                people: chosen(),
+                retentionDays: days(),
+              }),
+            );
           }}
         >
           {props.draft.sending ? "Reading the files…" : "Send"}

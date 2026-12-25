@@ -15,6 +15,7 @@ import type { RpcClientError } from "effect/rpc/RpcClientError";
 import { DROPPED } from "../shared/channels";
 import { Account } from "../shared/snapshot";
 import { Draft } from "../shared/transfers";
+import type { Limits } from "../shared/pace";
 import type { EngineStatus, JobAction } from "../shared/transfers";
 import { AccountHolder } from "./account";
 import { Engine } from "./engine";
@@ -51,7 +52,11 @@ export class Transfers extends Context.Service<
     readonly send: (
       people: readonly ConnectionId[],
       retentionDays: RetentionDays,
+      neededBy: number | null,
     ) => Effect.Effect<void>;
+    readonly setLimits: (limits: Limits) => Effect.Effect<void>;
+    readonly setNeededBy: (key: number, at: number | null) => Effect.Effect<void>;
+    readonly setOvernight: (on: boolean) => Effect.Effect<void>;
     /** Looks again now. `fresh` also replaces connections that may be dead. */
     readonly wake: (fresh: boolean) => Effect.Effect<void>;
   }
@@ -66,7 +71,12 @@ export class Transfers extends Context.Service<
       const reading = yield* FiberHandle.make();
       const picked = yield* Ref.make<readonly string[]>([]);
 
-      const report = Effect.fnUntraced(function* report({ inbox, jobs, signedIn }: EngineStatus) {
+      const report = Effect.fnUntraced(function* report({
+        inbox,
+        jobs,
+        pace,
+        signedIn,
+      }: EngineStatus) {
         const { account: now, inbox: known } = yield* view.get;
         if (!signedIn && Account.guards.SignedIn(now)) {
           // A new engine without the session, or the server ended it. Either
@@ -75,7 +85,7 @@ export class Transfers extends Context.Service<
           return;
         }
         // A restarted engine hasn't asked yet; what this app knew still holds.
-        yield* view.update({ inbox: inbox ?? (signedIn ? known : null), jobs });
+        yield* view.update({ inbox: inbox ?? (signedIn ? known : null), jobs, pace });
       });
       yield* engine
         .call((client) => Stream.runForEach(client.Watch(), report))
@@ -100,6 +110,10 @@ export class Transfers extends Context.Service<
           yield* wake(true);
         }
         yield* Ref.set(online, is);
+        const onBattery = powerMonitor.isOnBatteryPower();
+        if (onBattery !== (yield* view.get).onBattery) {
+          yield* view.update({ onBattery });
+        }
       }).pipe(Effect.repeat(Schedule.spaced(ONLINE_CHECK)), Effect.forkScoped);
 
       const read = (paths: readonly string[]) =>
@@ -180,7 +194,7 @@ export class Transfers extends Context.Service<
               }
             }),
           ),
-        send: (chosen, retentionDays) =>
+        send: (chosen, retentionDays, neededBy) =>
           Effect.gen(function* send() {
             const { draft } = yield* view.get;
             if (draft === null || !Draft.guards.Ready(draft) || draft.sending) {
@@ -197,7 +211,7 @@ export class Transfers extends Context.Service<
               );
             const people = (draft.people ?? []).filter(({ id }) => chosen.includes(id));
             yield* engine
-              .call((client) => client.Send({ paths, people, retentionDays }))
+              .call((client) => client.Send({ neededBy, paths, people, retentionDays }))
               .pipe(
                 Effect.andThen(settle(null)),
                 Effect.catchTag("CannotSend", ({ reason }) =>
@@ -208,6 +222,9 @@ export class Transfers extends Context.Service<
                 Effect.catch(() => settle(draft)),
               );
           }),
+        setLimits: (limits) => tell((client) => client.SetLimits({ limits })),
+        setNeededBy: (key, at) => tell((client) => client.SetNeededBy({ at, key })),
+        setOvernight: (on) => tell((client) => client.SetOvernight({ on })),
         wake,
       });
     }),

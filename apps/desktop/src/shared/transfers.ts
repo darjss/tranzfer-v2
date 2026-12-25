@@ -1,6 +1,8 @@
 import { ConnectionId, DeliveryId, DeliveryRefusal } from "@tranzfer/contracts";
 import * as Schema from "effect/Schema";
 
+import { Pace } from "./pace";
+
 /**
  * Why a job waits for a person. The renderer owns the words and the next step.
  *
@@ -59,8 +61,22 @@ export const JobState = Schema.TaggedUnion({
 });
 export type JobState = typeof JobState.Type;
 
+/** Something that gets a late job done sooner, and when it would be done then. */
+export const Way = Schema.Struct({
+  /** Null when this line was never measured without a limit. */
+  arrival: Schema.NullOr(Schema.Finite),
+  /** `first`: ahead of the other jobs. `unlimited`: without the limit on sending. */
+  how: Schema.Literals(["first", "unlimited"]),
+});
+export type Way = typeof Way.Type;
+
 /** One delivery on its way, summed up. Its files never cross a process boundary. */
 export const Job = Schema.Struct({
+  /**
+   * When it will be done if it goes on from now, or was already. An upload is
+   * done when its link is live. Null when too little was measured to say.
+   */
+  arrival: Schema.NullOr(Schema.Finite),
   bytes: Schema.Finite,
   confirmed: Schema.Finite,
   fileCount: Schema.Int,
@@ -70,10 +86,15 @@ export const Job = Schema.Struct({
   /** This computer's own id for the job. */
   key: Schema.Int,
   kind: Schema.Literals(["download", "upload"]),
+  /** It won't be done by `neededBy`, by more than the estimate wobbles. */
+  late: Schema.Boolean,
+  neededBy: Schema.NullOr(Schema.Int),
   /** Who it is for, or the one it is from. Empty for a link alone. */
   people: Schema.Array(Schema.String),
   state: JobState,
   title: Schema.String,
+  /** Only for one that won't be done in time. */
+  ways: Schema.Array(Way),
 });
 export type Job = typeof Job.Type;
 
@@ -99,12 +120,13 @@ export const EngineStatus = Schema.Struct({
   /** Null until this session's first answer. */
   inbox: Schema.NullOr(Schema.Array(Arrival)),
   jobs: Schema.Array(Job),
+  pace: Pace,
   /** False until main hands over a session, and again once the server refused it. */
   signedIn: Schema.Boolean,
 });
 export type EngineStatus = typeof EngineStatus.Type;
 
-export const JobAction = Schema.Literals(["cancel", "pause", "resume", "retry"]);
+export const JobAction = Schema.Literals(["cancel", "first", "pause", "resume", "retry"]);
 export type JobAction = typeof JobAction.Type;
 
 /** Someone the signed-in person can send to. */
@@ -121,6 +143,8 @@ export class CannotSend extends Schema.TaggedError<CannotSend, { readonly brand:
 
 /** What a pick adds up to, before anything is sent. */
 export const Picked = Schema.Struct({
+  /** When it would be done if it were sent now. Null when nothing says. */
+  arrival: Schema.NullOr(Schema.Finite),
   bytes: Schema.Finite,
   fileCount: Schema.Int,
   /** Shortcuts, sockets and the like, which are left out. */

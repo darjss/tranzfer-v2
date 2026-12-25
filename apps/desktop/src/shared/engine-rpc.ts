@@ -9,6 +9,7 @@ import * as Schema from "effect/Schema";
 import * as Rpc from "effect/rpc/Rpc";
 import * as RpcGroup from "effect/rpc/RpcGroup";
 
+import { Limits } from "./pace";
 import { CannotSend, EngineStatus, JobAction, Person, Picked } from "./transfers";
 
 /** The server turned the one-time code down. */
@@ -58,6 +59,7 @@ export class EngineRpc extends RpcGroup.make(
   Rpc.make("Send", {
     error: CannotSend,
     payload: Schema.Struct({
+      neededBy: Schema.NullOr(Schema.Int),
       paths: Schema.Array(Schema.String),
       people: Schema.Array(Person),
       retentionDays: RetentionDays,
@@ -73,6 +75,13 @@ export class EngineRpc extends RpcGroup.make(
     success: Schema.NullOr(Schema.String),
   }),
   Rpc.make("Act", { payload: Schema.Struct({ action: JobAction, key: Schema.Int }) }),
+  // Both hold at once, for what is moving too, and outlive this process.
+  Rpc.make("SetLimits", { payload: Schema.Struct({ limits: Limits }) }),
+  Rpc.make("SetOvernight", { payload: Schema.Struct({ on: Schema.Boolean }) }),
+  // Null when it no longer matters when an upload is done.
+  Rpc.make("SetNeededBy", {
+    payload: Schema.Struct({ at: Schema.NullOr(Schema.Int), key: Schema.Int }),
+  }),
   // The link of an upload, once the server made it.
   Rpc.make("GetLink", {
     payload: Schema.Struct({ key: Schema.Int }),

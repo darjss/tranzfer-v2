@@ -1,7 +1,9 @@
 import type { DeliveryRefusal } from "@tranzfer/contracts";
 import * as Match from "effect/Match";
 
-import type { CannotSend, Job, Problem } from "../shared/transfers";
+import type { Limits } from "../shared/pace";
+import { estimateWords, momentWords, spanWords } from "../shared/times";
+import type { CannotSend, Job, Problem, Way } from "../shared/transfers";
 import { JobState } from "../shared/transfers";
 
 const UNITS = ["B", "KB", "MB", "GB", "TB"] as const;
@@ -21,24 +23,78 @@ export const bytes = (size: number) => {
 
 export const files = (count: number) => `${count} ${count === 1 ? "file" : "files"}`;
 
-const timeLeft = (left: number, bytesPerSecond: number) => {
-  const minutes = Math.ceil(left / bytesPerSecond / 60);
-  if (minutes <= 1) {
-    return "about a minute left";
-  }
-  if (minutes < 60) {
-    return `about ${minutes} min left`;
-  }
-  const hours = Math.floor(minutes / 60);
-  return `about ${hours} h ${minutes - hours * 60} min left`;
+// Until as much is confirmed as is on its way, the confirmed bytes are a few
+// small files and say nothing about the speed.
+const paceWords = ({ arrival, confirmed }: Job, bytesPerSecond: number, inFlight: number) => {
+  const speed =
+    bytesPerSecond > 0 && confirmed >= inFlight ? `${bytes(bytesPerSecond)}/s` : "starting…";
+  return arrival === null
+    ? `${speed} · too early to say when it's done`
+    : `${speed} · done ${estimateWords(arrival)}`;
 };
 
-// Until as much is confirmed as is on its way, the confirmed bytes are a few
-// small files and would promise hours for a minute's work.
-const paceWords = (job: Job, bytesPerSecond: number, inFlight: number) =>
-  bytesPerSecond > 0 && job.confirmed >= inFlight
-    ? `${bytes(bytesPerSecond)}/s · ${timeLeft(job.bytes - job.confirmed, bytesPerSecond)}`
-    : "starting…";
+/** Whether it will be done when it is needed. Undefined when nobody said when that is. */
+export const neededWords = ({ arrival, late, neededBy, state }: Job) => {
+  if (neededBy === null || JobState.isAnyOf(["Cancelling", "Done"])(state)) {
+    return undefined;
+  }
+  const time = momentWords(neededBy);
+  if (neededBy <= Date.now()) {
+    return `This was needed by ${time}.`;
+  }
+  if (arrival === null) {
+    return `Needed by ${time}. It's too early to say if it makes that.`;
+  }
+  const still = JobState.isAnyOf(["Paused", "Stopped", "Waiting"])(state);
+  if (late) {
+    return arrival <= neededBy
+      ? `Needed by ${time}. That will be close.`
+      : `${still ? "Even if it continues now, it" : "It"} won't be done by ${time}. It's going to be about ${spanWords(arrival - neededBy)} late.`;
+  }
+  const spare = neededBy - arrival;
+  if (spare < (arrival - Date.now()) / 10) {
+    return `Needed by ${time}. That will be close.`;
+  }
+  return still
+    ? `Needed by ${time}. It can wait about ${spanWords(spare)} and still make that.`
+    : `Needed by ${time}. It will make that.`;
+};
+
+/** What a draft's send button would promise, against the time somebody chose. */
+export const promiseWords = (arrival: number | null, neededBy: number | null) => {
+  if (arrival === null) {
+    return "We'll say when it's done once some of it is uploaded.";
+  }
+  const done = `At your last speed it's done ${estimateWords(arrival)}`;
+  return neededBy !== null && arrival > neededBy
+    ? `${done}, about ${spanWords(arrival - neededBy)} too late.`
+    : `${done}.`;
+};
+
+export const wayWords = ({ arrival, how }: Way) => {
+  const words = how === "first" ? "Send this one first" : "Remove the sending limit";
+  return arrival === null ? words : `${words}: done ${estimateWords(arrival)}`;
+};
+
+const clock = (minute: number) => {
+  const date = new Date();
+  date.setHours(0, minute, 0, 0);
+  return hour.format(date);
+};
+const hour = new Intl.DateTimeFormat(undefined, { hour: "2-digit", minute: "2-digit" });
+
+export const limitWords = ({ hours, receiveMbps, sendMbps }: Limits) => {
+  const parts = [
+    ...(sendMbps === null ? [] : [`sending at ${sendMbps} Mbps`]),
+    ...(receiveMbps === null ? [] : [`receiving at ${receiveMbps} Mbps`]),
+  ];
+  if (parts.length === 0) {
+    return "No speed limit";
+  }
+  return `Limited to ${parts.join(" and ")}${
+    hours === null ? "" : `, ${clock(hours.from)} to ${clock(hours.to)}`
+  }`;
+};
 
 const day = new Intl.DateTimeFormat(undefined, { day: "numeric", month: "short" });
 

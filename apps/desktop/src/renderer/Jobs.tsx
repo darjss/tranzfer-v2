@@ -1,11 +1,13 @@
 import { createSignal, For, Show } from "solid-js";
 import { css } from "styled-system/css";
 
+import type { Limits } from "../shared/pace";
 import { Intent } from "../shared/snapshot";
 import { JobState } from "../shared/transfers";
 import type { Job, JobAction } from "../shared/transfers";
 import { Button } from "./Button";
-import { isFinal, peopleWords, stateWords } from "./words";
+import { NeededBy } from "./NeededBy";
+import { isFinal, neededWords, peopleWords, stateWords, wayWords } from "./words";
 
 const share = (part: number, whole: number) =>
   `${whole === 0 ? 0 : Math.min((part / whole) * 100, 100)}%`;
@@ -41,8 +43,49 @@ const Bar = (props: { job: Job }) => {
   );
 };
 
-const Row = (props: { job: Job; send: (intent: Intent) => void }) => {
+/** Whether it will be done in time, and what helps when it won't. */
+const Deadline = (props: { job: Job; limits: Limits | null; send: (intent: Intent) => void }) => (
+  <Show when={neededWords(props.job)}>
+    {(words) => (
+      <>
+        <p
+          class={css({
+            "&[data-late=true]": { color: "rust" },
+            color: "mut",
+            fontSize: "13",
+            mt: "1",
+          })}
+          data-late={props.job.late ? "true" : "false"}
+          role="status"
+        >
+          {words()}
+        </p>
+        <For each={props.job.ways} keyed={(way) => way.how}>
+          {(way) => (
+            <Button
+              look="small"
+              onClick={() => {
+                if (way().how === "first") {
+                  props.send(Intent.cases.Act.make({ action: "first", key: props.job.key }));
+                } else if (props.limits !== null) {
+                  props.send(
+                    Intent.cases.SetLimits.make({ limits: { ...props.limits, sendMbps: null } }),
+                  );
+                }
+              }}
+            >
+              {wayWords(way())}
+            </Button>
+          )}
+        </For>
+      </>
+    )}
+  </Show>
+);
+
+const Row = (props: { job: Job; limits: Limits | null; send: (intent: Intent) => void }) => {
   const [confirming, setConfirming] = createSignal(false);
+  const [timing, setTiming] = createSignal(false);
   const act = (action: JobAction) => {
     props.send(Intent.cases.Act.make({ action, key: props.job.key }));
   };
@@ -79,6 +122,17 @@ const Row = (props: { job: Job; send: (intent: Intent) => void }) => {
       >
         {stateWords(props.job)}
       </p>
+      <Deadline job={props.job} limits={props.limits} send={props.send} />
+      <Show when={timing()}>
+        <div class={css({ mt: "3" })}>
+          <NeededBy
+            at={props.job.neededBy}
+            onChange={(at) => {
+              props.send(Intent.cases.SetNeededBy.make({ at, key: props.job.key }));
+            }}
+          />
+        </div>
+      </Show>
       <Show
         when={!confirming()}
         fallback={
@@ -166,6 +220,17 @@ const Row = (props: { job: Job; send: (intent: Intent) => void }) => {
               Copy link
             </Button>
           </Show>
+          <Show when={props.job.kind === "upload" && !is("Cancelling") && !over()}>
+            <Button
+              aria-label={`When ${props.job.title} is needed`}
+              look="small"
+              onClick={() => {
+                setTiming((shown) => !shown);
+              }}
+            >
+              {timing() ? "OK" : "Needed by…"}
+            </Button>
+          </Show>
           <Show when={!is("Cancelling")}>
             <Button
               aria-label={`${over() ? "Remove" : "Cancel"} ${props.job.title}`}
@@ -188,7 +253,11 @@ const Row = (props: { job: Job; send: (intent: Intent) => void }) => {
 };
 
 /** Every delivery on its way, newest first. */
-export const Jobs = (props: { jobs: readonly Job[]; send: (intent: Intent) => void }) => (
+export const Jobs = (props: {
+  jobs: readonly Job[];
+  limits: Limits | null;
+  send: (intent: Intent) => void;
+}) => (
   <Show when={props.jobs.length > 0}>
     <section aria-labelledby="jobs-title" class={css({ mt: "6" })}>
       <h2 class={css({ fontSize: "17", fontWeight: "semibold" })} id="jobs-title">
@@ -197,7 +266,7 @@ export const Jobs = (props: { jobs: readonly Job[]; send: (intent: Intent) => vo
       <ul class={css({ display: "grid", gap: "2.5", listStyle: "none", mt: "3" })}>
         {/* Every snapshot brings new objects, so rows are kept by key. */}
         <For each={props.jobs} keyed={(job) => job.key}>
-          {(job) => <Row job={job()} send={props.send} />}
+          {(job) => <Row job={job()} limits={props.limits} send={props.send} />}
         </For>
       </ul>
     </section>

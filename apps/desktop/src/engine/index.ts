@@ -17,6 +17,7 @@ import { JobStore } from "./job-store";
 import { Jobs } from "./jobs";
 import { Live } from "./live";
 import { LocalDatabase } from "./local-database";
+import { Pace } from "./pace";
 import { Server } from "./server";
 import { Session } from "./session";
 import { inspect } from "./source";
@@ -54,12 +55,15 @@ const Handlers = EngineRpc.toLayer(
       GetLink: ({ key }) => Effect.map(jobs.link(key), (link) => link ?? null),
       Health: () => Effect.succeed({ schemaVersion: local.schemaVersion }),
       Inspect: ({ paths }) =>
-        Effect.map(inspect(paths), ({ bytes, files, skipped, title }) => ({
-          bytes,
-          fileCount: files.length,
-          skipped,
-          title,
-        })),
+        Effect.flatMap(inspect(paths), ({ bytes, files, skipped, title }) =>
+          Effect.map(jobs.quote(bytes), (arrival) => ({
+            arrival,
+            bytes,
+            fileCount: files.length,
+            skipped,
+            title,
+          })),
+        ),
       ListPeople: () =>
         current
           .ask((api) => api.ListConnections())
@@ -87,13 +91,22 @@ const Handlers = EngineRpc.toLayer(
           ),
           Effect.tap(({ principal }) => current.begin(principal, session)),
         ),
-      Send: ({ paths, people, retentionDays }) =>
+      Send: ({ neededBy, paths, people, retentionDays }) =>
         Effect.flatMap(
-          uploads.send(paths, people, retentionDays),
+          uploads.send(paths, people, retentionDays, neededBy),
           Option.match({ onNone: () => Effect.void, onSome: jobs.start }),
         ),
+      SetLimits: ({ limits }) => jobs.setLimits(limits),
+      SetNeededBy: ({ at, key }) => jobs.setNeededBy(key, at),
+      SetOvernight: ({ on }) => jobs.setOvernight(on),
       SignOut: ({ session }) =>
-        server.signOut(session).pipe(Effect.andThen(local.forget), Effect.andThen(current.end)),
+        server
+          .signOut(session)
+          .pipe(
+            Effect.andThen(jobs.setOvernight(false)),
+            Effect.andThen(local.forget),
+            Effect.andThen(current.end),
+          ),
       Wake: ({ fresh }) => Effect.andThen(inbox.look, jobs.wake(fresh)),
       Watch: () => jobs.status,
       Where: ({ key }) => Effect.map(jobs.where(key), (path) => path ?? null),
@@ -135,7 +148,7 @@ const Engine = RpcServer.layer(EngineRpc).pipe(
   Layer.provide([Handlers, MainProtocol]),
   Layer.provide(Jobs.layer),
   Layer.provide([Downloads.layer, Uploads.layer]),
-  Layer.provide(Inbox.layer),
+  Layer.provide([Inbox.layer, Pace.layer]),
   Layer.provide([JobStore.layer, Live.layer, Session.layer]),
   Layer.provide([
     LocalDatabase.layer(join(dataDir, "engine.sqlite")),
