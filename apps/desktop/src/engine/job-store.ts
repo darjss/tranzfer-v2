@@ -260,9 +260,7 @@ const make = (db: DatabaseSync) => {
     "UPDATE folder_item SET state = ?, stamp = NULL, print = NULL, job = NULL WHERE job = ?",
   );
   const removeItem = run("DELETE FROM folder_item WHERE key = ?");
-  const renameItem = run(
-    "UPDATE folder_item SET name = ?, stamp = ?, state = 'sent' WHERE key = ?",
-  );
+  const renameItem = run("UPDATE folder_item SET name = ?, state = 'sent' WHERE key = ?");
   const offerAs = run("UPDATE folder_item SET name = ?, state = 'offered' WHERE key = ?");
   const sentCount = all(
     Count,
@@ -397,10 +395,10 @@ const make = (db: DatabaseSync) => {
     removeFolder: run("DELETE FROM folder WHERE key = ?"),
     removeItem,
     /** The item that was sent has this one's name now. */
-    renameItem: (sent: FolderItemRow, renamed: FolderItemRow, stamp: string) => {
+    renameItem: (sent: FolderItemRow, renamed: FolderItemRow) => {
       atomically(() => {
         removeItem(renamed.key);
-        renameItem(renamed.name, stamp, sent.key);
+        renameItem(renamed.name, sent.key);
       });
     },
     /** Storage's own list replaces ours. */

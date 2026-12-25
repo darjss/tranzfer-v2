@@ -167,13 +167,16 @@ const make = Effect.gen(function* makeFolders() {
       const renamed = store
         .items(folder.key)
         .find(
-          ({ name, print: was, state }) =>
-            was === print && (state === "gone" || state === "sent") && !present.has(name),
+          ({ name, state, ...was }) =>
+            was.print === print &&
+            was.stamp === found.stamp &&
+            (state === "gone" || state === "sent") &&
+            !present.has(name),
         );
       if (renamed !== undefined) {
         const job = renamed.job === null ? undefined : store.job(renamed.job, folder.account);
         if (job === undefined || job.state === "done") {
-          store.renameItem(renamed, item, found.stamp);
+          store.renameItem(renamed, item);
           live.changed();
         } else {
           // It reads from the old name. This one is sent once that delivery ended.
