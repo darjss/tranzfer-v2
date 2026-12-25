@@ -148,6 +148,8 @@ export const laneOf = (options: {
       hush();
     },
     filled: () => filled,
+    /** How many streams a job has. */
+    held: (job: number) => held.get(job) ?? 0,
     /** Whether this job has a stream, or could get one at once. */
     isServed: (job: number) => (held.get(job) ?? 0) > 0 || holding < options.streams(),
     /** Bytes per second with no limit. Null until enough was measured. */

@@ -1,3 +1,4 @@
+import { partSize } from "@tranzfer/contracts";
 import type { UserId } from "@tranzfer/contracts";
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
@@ -263,17 +264,26 @@ const make = Effect.gen(function* makeJobs() {
           return total + other.left;
         }
         // Side by side they move the same amount, until the smaller one is through.
-        return other.rank < job.rank ? total : total + Math.min(other.left, job.left);
+        const beside = Math.min(other.left, job.left);
+        // Going first doesn't stop the parts of others that are on their way.
+        const onTheirWay = pace[other.kind].held(other.key) * partSize(other.left);
+        return total + (other.rank < job.rank ? Math.min(beside, onTheirWay) : beside);
       }, job.left);
   };
 
   /** What gets a late job done sooner, of the things a person can do here. */
-  const waysFor = (job: Queued, work: number, arrival: number): readonly Way[] => {
+  const waysFor = (
+    job: Queued,
+    queue: readonly Queued[],
+    work: number,
+    arrival: number,
+  ): readonly Way[] => {
     const helps = (sooner: number | null) => sooner === null || sooner < arrival - WORTHWHILE_MS;
-    const first = pace.arrival(job.kind, job.left);
+    const ahead = workFor({ ...job, rank: Infinity }, queue);
+    const first = pace.arrival(job.kind, ahead);
     const unlimited = pace.arrival(job.kind, work, false);
     return [
-      ...(work > job.left && helps(first) ? [{ arrival: first, how: "first" } as const] : []),
+      ...(work > ahead && helps(first) ? [{ arrival: first, how: "first" } as const] : []),
       ...(pace.isLimited(job.kind) && helps(unlimited)
         ? [{ arrival: unlimited, how: "unlimited" } as const]
         : []),
@@ -304,7 +314,7 @@ const make = Effect.gen(function* makeJobs() {
       title: job.title,
       ways:
         arrival !== null && job.needed_by !== null && arrival > job.needed_by
-          ? waysFor(queued, work, arrival)
+          ? waysFor(queued, queue, work, arrival)
           : [],
     };
   };

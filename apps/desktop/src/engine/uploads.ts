@@ -33,8 +33,10 @@ import type { Source } from "./source";
 import { answered, Blocked, eachOf, retryQuickly, Stalled } from "./trouble";
 import { watched } from "./watched";
 
-// As many as there are streams (pace.ts), so one job alone can use them all.
-const PARTS_PER_FILE = 6;
+// As many as there are streams (pace.ts), so one job alone can use them all, and
+// one more part in line. Without it a stream goes to the next job each time a
+// part lands, even when this one was put first.
+const PARTS_PER_FILE = 7;
 const FILES_PER_JOB = 6;
 const FINGERPRINTS = 4;
 
