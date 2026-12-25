@@ -8,8 +8,10 @@ import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 
 import { INTENT } from "../shared/channels";
+import { CardStage } from "../shared/cards";
 import { Account, Intent } from "../shared/snapshot";
 import { AccountHolder } from "./account";
+import { Cards } from "./cards";
 import { Engine } from "./engine";
 import { Shell } from "./shell";
 import { setStartAtLogin, startsAtLogin } from "./start-at-login";
@@ -37,6 +39,7 @@ const decodeIntent = Schema.decodeUnknownOption(Intent);
 const Intents = Layer.effectDiscard(
   Effect.gen(function* intents() {
     const account = yield* AccountHolder;
+    const cards = yield* Cards;
     const shell = yield* Shell;
     const transfers = yield* Transfers;
     const view = yield* View;
@@ -45,20 +48,27 @@ const Intents = Layer.effectDiscard(
     const answer = Intent.match({
       Act: ({ action, key }) => transfers.act(key, action),
       ActOnFolder: ({ action, key }) => transfers.actOnFolder(key, action),
+      AddDestination: () => cards.addDestination,
       AddFolder: ({ connection, kind }) => transfers.addFolder(kind, connection),
       CancelSignIn: () => account.cancelSignIn,
       Choose: ({ what }) => transfers.choose(what),
-      ChooseItem: ({ choice, folder, item }) => transfers.chooseItem(folder, item, choice),
+      ChooseCard: () => cards.choose,
+      ChooseItem: ({ choice, folder, items }) => transfers.chooseItem(folder, items, choice),
+      CopyCard: ({ drivesWanted }) => cards.copy(drivesWanted),
       CopyLink: ({ key }) => transfers.copyLink(key),
       Download: ({ delivery }) => transfers.download(delivery),
       DropDraft: () => transfers.dropDraft,
+      LocateFile: ({ key }) => transfers.locateFile(key),
+      LocateInFolder: () => transfers.locateInFolder,
+      PutCardAway: () => cards.putAway,
       Quit: () =>
         Effect.sync(() => {
           app.quit();
         }),
       Ready: () => shell.push,
+      RemoveDestination: ({ path }) => cards.removeDestination(path),
       Reveal: ({ key }) => transfers.reveal(key),
-      Send: ({ people, retentionDays }) => transfers.send(people, retentionDays),
+      Send: transfers.send,
       SetStartAtLogin: ({ enabled }) =>
         Effect.gen(function* changeStartAtLogin() {
           yield* setStartAtLogin(enabled);
@@ -66,6 +76,8 @@ const Intents = Layer.effectDiscard(
         }),
       SignIn: () => account.signIn,
       SignOut: () => account.signOut,
+      StopCard: () => cards.stop,
+      UseCandidate: ({ key, path }) => transfers.useCandidate(key, path),
     });
     ipcMain.on(INTENT, (event, message) => {
       const intent = isOurs(event.senderFrame) ? decodeIntent(message) : Option.none();
@@ -78,12 +90,17 @@ const Intents = Layer.effectDiscard(
 
 const Main = Intents.pipe(
   Layer.provideMerge(Shell.layer),
-  Layer.provideMerge(Transfers.layer),
+  Layer.provideMerge([Cards.layer, Transfers.layer]),
   Layer.provideMerge(AccountHolder.layer(origin)),
   Layer.provideMerge(Engine.layer(origin)),
   Layer.provideMerge(
     View.layer({
       account: Account.cases.Checking.make({}),
+      cards: {
+        card: null,
+        destinations: [],
+        stage: CardStage.cases.Choosing.make({ stopped: false }),
+      },
       draft: null,
       engine: "starting",
       folderRefusal: null,

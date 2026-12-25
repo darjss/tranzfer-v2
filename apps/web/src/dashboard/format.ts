@@ -69,15 +69,29 @@ export const openedWords = (delivery: Delivery) =>
     ? "Not opened yet"
     : `Opened ${delivery.openCount === 1 ? "once" : `${delivery.openCount} times`}, last ${when(delivery.lastOpenedAt)}`;
 
-/**
- * What the sender can honestly say about each person they sent it to.
- * Disconnected covers a removal and a block alike.
- */
-export const recipientWords: Record<RecipientStatus, string> = {
+const statusWords: Record<RecipientStatus, string> = {
   disconnected: "No longer connected",
   downloading: "Downloading",
   notOpened: "Not opened yet",
   received: "Received",
+};
+
+/**
+ * What the sender can honestly say about each person they sent it to, and
+ * which version they have. Disconnected covers a removal and a block alike.
+ */
+export const recipientWords = ({
+  receivedVersion,
+  status,
+}: Pick<Delivery["recipients"][number], "receivedVersion" | "status">) => {
+  if (status === "received") {
+    return receivedVersion !== null && receivedVersion > 1
+      ? `Received version ${receivedVersion}`
+      : "Received";
+  }
+  return receivedVersion === null
+    ? statusWords[status]
+    : `${statusWords[status]}, has version ${receivedVersion}`;
 };
 
 /** An email this page asked for, with the address it typed. The server keeps none. */

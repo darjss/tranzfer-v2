@@ -173,7 +173,7 @@ const words = Match.type<ApiError | UploadFailed>().pipe(
     DeliveryConflict: () => "That delivery already exists. Refresh to see it.",
     DeliveryNotFound: () => "We can't find that delivery anymore.",
     DeliveryNotRevivable: () =>
-      "This link can't be brought back. It still works, or it was already brought back. Refresh to see it.",
+      "This delivery can't be replaced now. A newer version of it already exists, or it was cancelled. Refresh to see it.",
     DeliveryNotShareable: () =>
       "This delivery isn't ready or its link has ended, so there's nothing to email.",
     DeliveryRefused: (error) => refusal(error.reason),

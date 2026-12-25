@@ -94,9 +94,12 @@ export type FolderRow = typeof FolderRow.Type;
  */
 const FolderItemRow = Schema.Struct({
   folder: Schema.Int,
+  inode: Schema.NullOr(Schema.String),
   job: Schema.NullOr(Schema.Int),
   key: Schema.Int,
   name: Schema.String,
+  /** What was in the files it was sent as (`printOf`). */
+  print: Schema.NullOr(Schema.String),
   /** The files it was sent as (`stampOf`). Null when it wasn't. */
   stamp: Schema.NullOr(Schema.String),
   state: Schema.Literals(["gone", "left", "offered", "sent", "waiting"]),
@@ -241,21 +244,26 @@ const make = (db: DatabaseSync) => {
        )`,
   );
   const setFolderState = run("UPDATE folder SET state = ? WHERE key = ?");
-  const insertItem = run("INSERT INTO folder_item (folder, name, state) VALUES (?, ?, ?)");
+  const insertItem = run(
+    "INSERT INTO folder_item (folder, name, inode, state) VALUES (?, ?, ?, ?)",
+  );
   // Only while its folder is active: a pause may have come first.
   const claimItem = all(
     Key,
-    `UPDATE folder_item SET state = 'sent', stamp = ? WHERE key = ? AND state = 'waiting'
+    `UPDATE folder_item SET state = 'sent', stamp = ?, print = ? WHERE key = ? AND state = 'waiting'
        AND EXISTS (SELECT 1 FROM folder WHERE folder.key = folder_item.folder AND state = 'active')
      RETURNING key`,
   );
   const setItemJob = run("UPDATE folder_item SET job = ? WHERE key = ?");
   const setItemState = run("UPDATE folder_item SET state = ? WHERE key = ?");
   const releaseItem = run(
-    "UPDATE folder_item SET state = ?, stamp = NULL, job = NULL WHERE job = ?",
+    "UPDATE folder_item SET state = ?, stamp = NULL, print = NULL, job = NULL WHERE job = ?",
   );
   const removeItem = run("DELETE FROM folder_item WHERE key = ?");
-  const renameItem = run("UPDATE folder_item SET name = ?, state = 'sent' WHERE key = ?");
+  const renameItem = run(
+    "UPDATE folder_item SET name = ?, stamp = ?, state = 'sent' WHERE key = ?",
+  );
+  const offerAs = run("UPDATE folder_item SET name = ?, state = 'offered' WHERE key = ?");
   const sentCount = all(
     Count,
     `SELECT count(*) AS count FROM folder_item LEFT JOIN job ON job.key = folder_item.job
@@ -314,13 +322,13 @@ const make = (db: DatabaseSync) => {
       account: UserId,
       { mount, path }: Pick<FolderRow, "mount" | "path">,
       { id, name }: Person,
-      items: readonly string[],
+      items: readonly { readonly inode: string | null; readonly name: string }[],
     ) => {
       atomically(() => {
         const [folder] = insertSendFolder(account, path, mount, id, name);
         if (folder !== undefined) {
           for (const item of items) {
-            insertItem(folder.key, item, "offered");
+            insertItem(folder.key, item.name, item.inode, "offered");
           }
         }
       });
@@ -364,8 +372,12 @@ const make = (db: DatabaseSync) => {
     /** The folder a new delivery lands in by itself, if there is one. */
     landing: (account: UserId, delivery: InboxDelivery): FolderRow | undefined =>
       landingFor(account, delivery.connectionId, delivery.createdAt.getTime(), delivery.id)[0],
-    noticeItem: (folder: number, name: string) => {
-      insertItem(folder, name, "waiting");
+    noticeItem: (folder: number, name: string, inode: string | null) => {
+      insertItem(folder, name, inode, "waiting");
+    },
+    /** Something that wasn't sent has another name. A person chooses about it still. */
+    offerAs: (key: number, name: string) => {
+      offerAs(name, key);
     },
     /** Items that aren't sent, those that need a choice first. */
     openItems: all(
@@ -385,10 +397,10 @@ const make = (db: DatabaseSync) => {
     removeFolder: run("DELETE FROM folder WHERE key = ?"),
     removeItem,
     /** The item that was sent has this one's name now. */
-    renameItem: (sent: FolderItemRow, renamed: FolderItemRow) => {
+    renameItem: (sent: FolderItemRow, renamed: FolderItemRow, stamp: string) => {
       atomically(() => {
         removeItem(renamed.key);
-        renameItem(renamed.name, sent.key);
+        renameItem(renamed.name, stamp, sent.key);
       });
     },
     /** Storage's own list replaces ours. */
@@ -418,12 +430,12 @@ const make = (db: DatabaseSync) => {
     sendItem: (
       { account, connection, person }: FolderRow,
       item: FolderItemRow,
-      stamp: string,
+      { print, stamp }: { readonly print: string; readonly stamp: string },
       title: string,
       files: readonly NewUploadFile[],
     ) =>
       atomically(() => {
-        if (claimItem(stamp, item.key).length === 0) {
+        if (claimItem(stamp, print, item.key).length === 0) {
           return;
         }
         const job = insertUploadJob(

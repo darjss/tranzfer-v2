@@ -195,6 +195,25 @@ export const enterFolders = async (root: string, path: string) => {
 
 const FOLLOW_NO_LINK = process.platform === "win32" ? 0 : constants.O_NOFOLLOW;
 
+/**
+ * Puts a renamed file on the disk under its new name. FAT keeps the size and
+ * the place of the bytes in the name's own entry, so the sync from before the
+ * rename doesn't cover the new one. The old name goes first: with both on the
+ * disk, they share their bytes and deleting one ruins the other.
+ */
+export const syncLanding = async (target: string) => {
+  const folder = dirname(target);
+  await syncFolder(folder);
+  // Windows flushes only what is open for writing.
+  const handle = await open(target, constants.O_RDWR | FOLLOW_NO_LINK);
+  try {
+    await handle.sync();
+  } finally {
+    await handle.close();
+  }
+  await syncFolder(folder);
+};
+
 /** The unfinished file, cut back to the bytes known to be on the disk. Undefined when they aren't there. */
 export const openPart = async (temp: string, bytes: number) => {
   const create = bytes === 0 ? constants.O_CREAT : 0;
@@ -227,7 +246,7 @@ export const writeFully = async (handle: FileHandle, bytes: Uint8Array, at: numb
   }
 };
 
-/** Gives `temp` the name `target` unless something has it. Never replaces a file. */
+/** Gives `temp` the name `target`, safely on the disk, unless something has it. Never replaces a file. */
 const claim = async (temp: string, target: string) => {
   try {
     await link(temp, target);
@@ -250,9 +269,11 @@ const claim = async (temp: string, target: string) => {
       throw failure;
     }
     await rename(temp, target);
+    await syncLanding(target);
     return true;
   }
   await unlink(temp);
+  await syncFolder(dirname(target));
   return true;
 };
 
@@ -270,7 +291,6 @@ export const land = async (temp: string, name: string, record: (target: string) 
       const target = join(folder, candidate);
       record(target);
       if (await claim(temp, target)) {
-        await syncFolder(folder);
         return;
       }
     }
@@ -280,7 +300,15 @@ export const land = async (temp: string, name: string, record: (target: string) 
 /** Finishes a landing that died after the file got its name and before it lost the old one. */
 export const finishLanding = async (temp: string, target: string) => {
   const [from, to] = [await unlessMissing(lstat(temp)), await unlessMissing(lstat(target))];
-  if (from === undefined || to === undefined || from.ino !== to.ino || from.dev !== to.dev) {
+  // Only a real link may lose a name. FAT has none and makes its inode numbers
+  // up, so there two equal ones can be a rename that a power cut left half done.
+  if (
+    from === undefined ||
+    to === undefined ||
+    from.nlink < 2 ||
+    from.ino !== to.ino ||
+    from.dev !== to.dev
+  ) {
     return false;
   }
   await unlink(temp);

@@ -41,7 +41,7 @@ export type FolderItem = typeof FolderItem.Type;
 
 export const Folder = Schema.Struct({
   connection: ConnectionId,
-  /** The first few that aren't sent, those a person has to choose about first. */
+  /** The first hundred that aren't sent, those a person has to choose about first. */
   items: Schema.Array(FolderItem),
   key: Schema.Int,
   kind: FolderKind,

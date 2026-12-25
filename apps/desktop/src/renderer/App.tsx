@@ -2,9 +2,11 @@ import { createSignal, Match, Show, Switch } from "solid-js";
 import type { ParentProps } from "solid-js";
 import { css } from "styled-system/css";
 
+import { CardStage } from "../shared/cards";
 import { Account, Intent } from "../shared/snapshot";
 import type { Notice, Snapshot } from "../shared/snapshot";
 import { Button } from "./Button";
+import { Card } from "./Card";
 import { Folders } from "./Folders";
 import { Inbox } from "./Inbox";
 import { Jobs } from "./Jobs";
@@ -91,6 +93,7 @@ const SignedIn = (props: {
     </Show>
     <Send draft={props.snapshot.draft} dragging={props.dragging} send={props.send} />
     <Jobs jobs={props.snapshot.jobs} send={props.send} />
+    <Card desk={props.snapshot.cards} send={props.send} />
     <Inbox inbox={props.snapshot.inbox} send={props.send} />
     <Folders send={props.send} snapshot={props.snapshot} />
   </>
@@ -212,6 +215,12 @@ export const App = (props: { send: (intent: Intent) => void; snapshot: Snapshot 
           </Match>
         </Switch>
       </main>
+      {/* A card doesn't wait for a sign-in, so what is under way stays in sight. */}
+      <Show
+        when={signedIn() === undefined && !CardStage.guards.Choosing(props.snapshot.cards.stage)}
+      >
+        <Card desk={props.snapshot.cards} send={props.send} />
+      </Show>
       <footer class={css({ color: "mut", fontSize: "13", mt: "auto", pt: "6" })}>
         <Show when={props.snapshot.startAtLogin !== null}>
           <label

@@ -1,3 +1,4 @@
+import type { DeliveryId } from "@tranzfer/contracts";
 import { deviceFailed } from "@tranzfer/upload-core";
 import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
@@ -20,6 +21,9 @@ import Confetti from "../ui/Confetti";
 import { saveFolder } from "./save-folder";
 import type { Folder, SaveAccess, SaveStopped } from "./save-folder";
 
+/** Deliveries a folder save on this page is still writing. */
+export const savingNow = new Set<DeliveryId>();
+
 const note = css({ color: "mut", mt: "2.5", textStyle: "sm" });
 const mono = css({ fontFamily: "mono", fontSize: "13", fontVariantNumeric: "tabular-nums" });
 
@@ -30,7 +34,7 @@ const stoppedWords = (error: ApiError | SaveStopped) =>
       ({ path, reason }) =>
         ({
           changed:
-            "The sender uploaded the files again while you were saving. Reload this page to save the new ones.",
+            "The sender sent a new version since you opened this page. Reload it, then choose the same folder: files you already have stay, and only the rest download.",
           disk: `Couldn't save ${path}. Check the folder has space, then resume.`,
           network: "We lost the connection. Resume when you're back online.",
         })[reason],
@@ -47,13 +51,20 @@ const stoppedWords = (error: ApiError | SaveStopped) =>
 /** Saves every file into one picked folder, subfolders included. Chromium only. */
 export const SaveAll = (props: {
   access: SaveAccess;
-  delivery: { readonly files: readonly { readonly size: number }[] };
+  delivery: { readonly files: readonly { readonly size: number }[]; readonly version: number };
 }) => {
   const runtime = useContext(RuntimeContext);
   const total = () => props.delivery.files.reduce((sum, file) => sum + file.size, 0);
   const [status, setStatus] = createSignal<"done" | "idle" | "saving">("idle");
   const [problem, setProblem] = createSignal<string>();
-  const [progress, setProgress] = createStore({ bytes: 0, current: "", files: 0, folder: "" });
+  const [progress, setProgress] = createStore({
+    bytes: 0,
+    current: "",
+    files: 0,
+    folder: "",
+    kept: 0,
+    renamed: "",
+  });
   // Kept so Resume skips the picker. A reload forgets it; picking the same
   // folder again finds what is already there.
   let folder: Folder | undefined;
@@ -82,16 +93,17 @@ export const SaveAll = (props: {
       draft.folder = root.name;
     });
     stop = new AbortController();
+    const { access } = props;
+    savingNow.add(access.deliveryId);
     const exit = await runtime.runPromiseExit(
-      saveFolder(root, props.access, (next) => {
+      saveFolder(root, access, (next) => {
         setProgress((draft) => {
-          draft.bytes = next.bytes;
-          draft.current = next.current;
-          draft.files = next.files;
+          Object.assign(draft, next);
         });
       }),
       { signal: stop.signal },
     );
+    savingNow.delete(access.deliveryId);
     if (Exit.isSuccess(exit)) {
       setStatus("done");
       return;
@@ -135,8 +147,9 @@ export const SaveAll = (props: {
                 when={problem()}
                 fallback={
                   <p class={note}>
-                    Choose a folder and every file lands in it, subfolders included. If it stops,
-                    choose the same folder again to carry on.
+                    {props.delivery.version > 1
+                      ? "Choose the folder you saved the last version to. Files that are the same aren't downloaded again, and your older files are never changed."
+                      : "Choose a folder and every file lands in it, subfolders included. If it stops, choose the same folder again to carry on."}
                   </p>
                 }
               >
@@ -179,6 +192,19 @@ export const SaveAll = (props: {
                   : `All ${files(props.delivery.files.length)} are`}{" "}
                 in {progress.folder}.
               </p>
+              <Show when={progress.kept > 0}>
+                <p class={note}>
+                  {files(progress.kept)} {progress.kept === 1 ? "was" : "were"} already there, so we
+                  didn't download {progress.kept === 1 ? "it" : "them"} again.
+                </p>
+              </Show>
+              <Show when={progress.renamed}>
+                {(name) => (
+                  <p class={note}>
+                    Some names were taken by other files, which we left alone. Look for {name()}.
+                  </p>
+                )}
+              </Show>
             </div>
           </>
         )}

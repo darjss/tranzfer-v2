@@ -19,7 +19,10 @@ const relations = defineRelations(schema, (r) => ({
   delivery: {
     asks: r.many.deliveryAsk(),
     link: r.one.link({ from: r.delivery.id, to: r.link.deliveryId }),
+    // The delivery whose link this one takes over, and the one taking over its own.
+    previous: r.one.delivery({ from: r.delivery.revives, to: r.delivery.id }),
     recipients: r.many.deliveryRecipient(),
+    replacement: r.one.delivery({ from: r.delivery.id, to: r.delivery.revives }),
     sender: r.one.user({ from: r.delivery.senderId, optional: false, to: r.user.id }),
     transfers: r.many.transfer(),
   },
@@ -60,14 +63,17 @@ const relations = defineRelations(schema, (r) => ({
 
 const makeDb = EffectD1.makeWithDefaults({ relations });
 
-/** Drizzle over D1 as native Effects. D1 has no interactive transactions; `batch` is the only atomic unit. */
+/**
+ * Drizzle over D1 as native Effects. D1 has no interactive transactions;
+ * `batch` is the only atomic unit. It answers with each statement's rows.
+ */
 export class Database extends Context.Service<
   Database,
   {
     readonly db: Effect.Success<typeof makeDb>;
     readonly batch: (
       queries: readonly { readonly toSQL: () => Query }[],
-    ) => Effect.Effect<void, SqlError>;
+    ) => Effect.Effect<readonly (readonly unknown[])[], SqlError>;
   }
 >()("tranzfer/Database") {
   static readonly layer = Layer.effect(
@@ -76,14 +82,12 @@ export class Database extends Context.Service<
       const client = yield* D1Client.D1Client;
       return Database.of({
         batch: (queries) =>
-          client
-            .batch(
-              queries.map((query) => {
-                const { params, sql } = query.toSQL();
-                return client.unsafe(sql, params);
-              }),
-            )
-            .pipe(Effect.asVoid),
+          client.batch(
+            queries.map((query) => {
+              const { params, sql } = query.toSQL();
+              return client.unsafe(sql, params);
+            }),
+          ),
         db: yield* makeDb,
       });
     }),

@@ -1,6 +1,7 @@
 import { ConnectionId, DeliveryId, RetentionDays } from "@tranzfer/contracts";
 import * as Schema from "effect/Schema";
 
+import { CardDesk, DriveCount } from "./cards";
 import { CannotUseFolder, Folder, FolderAction, FolderChoice, FolderKind } from "./folders";
 import { Arrival, Draft, Job, JobAction, Person } from "./transfers";
 
@@ -39,6 +40,7 @@ export type Account = typeof Account.Type;
 /** Everything the window shows. Main sends a whole one on every change. */
 export const Snapshot = Schema.Struct({
   account: Account,
+  cards: CardDesk,
   /** Picked and not sent yet. */
   draft: Schema.NullOr(Draft),
   engine: Schema.Literals(["starting", "running", "restarting"]),
@@ -63,25 +65,47 @@ export type Snapshot = typeof Snapshot.Type;
 export const Intent = Schema.TaggedUnion({
   Act: { action: JobAction, key: Schema.Int },
   ActOnFolder: { action: FolderAction, key: Schema.Int },
+  /** Asks for a folder to copy the card into, or several. */
+  AddDestination: {},
   /** Main asks which folder. The window can't name one. */
   AddFolder: { connection: ConnectionId, kind: FolderKind },
   CancelSignIn: {},
   /** Linux and Windows can't pick files and folders in one dialog. */
   Choose: { what: Schema.Literals(["files", "folders"]) },
-  /** Null means everything the folder offers. */
-  ChooseItem: { choice: FolderChoice, folder: Schema.Int, item: Schema.NullOr(Schema.Int) },
+  /** Asks for the card. */
+  ChooseCard: {},
+  /** What a person decided about the items they saw. */
+  ChooseItem: { choice: FolderChoice, folder: Schema.Int, items: Schema.Array(Schema.Int) },
+  /** Copies the card into every folder that was picked. */
+  CopyCard: { drivesWanted: DriveCount },
   CopyLink: { key: Schema.Int },
   /** Asks where to save it first. */
   Download: { delivery: DeliveryId },
   DropDraft: {},
+  /** Asks which file a missing one is. */
+  LocateFile: { key: Schema.String },
+  /** Asks for a folder to search for everything a project misses. */
+  LocateInFolder: {},
+  /** Puts a card's result away and keeps what was picked, for the next copy. */
+  PutCardAway: {},
   Quit: {},
   /** The window has its listener on and wants the current snapshot. */
   Ready: {},
+  RemoveDestination: { path: Schema.String },
   /** Shows a finished download in the file manager. Nothing is ever opened. */
   Reveal: { key: Schema.Int },
-  Send: { people: Schema.Array(ConnectionId), retentionDays: RetentionDays },
+  /** `approved`: the `source` of files that needed a yes. `onlyProject` leaves its media here. */
+  Send: {
+    approved: Schema.Array(Schema.String),
+    onlyProject: Schema.Boolean,
+    people: Schema.Array(ConnectionId),
+    retentionDays: RetentionDays,
+  },
   SetStartAtLogin: { enabled: Schema.Boolean },
   SignIn: {},
   SignOut: {},
+  StopCard: {},
+  /** Takes one of the files a missing one could be. */
+  UseCandidate: { key: Schema.String, path: Schema.String },
 });
 export type Intent = typeof Intent.Type;

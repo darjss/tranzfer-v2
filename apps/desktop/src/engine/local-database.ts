@@ -81,7 +81,8 @@ const migrations = [
   // they send lands in it. mount is where its disk was, so a disk that is out
   // is never read as an empty folder. since is the newest delivery the inbox had
   // when the rule was made, by the server's clock. An item is one name in a send
-  // folder, and stamp the files it was sent as. arrival has every delivery that
+  // folder. stamp and print say which files it was sent as, by date and by content,
+  // and inode finds one that got another name before anybody chose. arrival has every delivery that
   // was ever a download here, so none lands by itself a second time.
   `ALTER TABLE job ADD COLUMN mount TEXT;
    CREATE TABLE folder (
@@ -102,7 +103,9 @@ const migrations = [
      folder INTEGER NOT NULL REFERENCES folder ON DELETE CASCADE,
      name TEXT NOT NULL,
      state TEXT NOT NULL CHECK (state IN ('gone', 'left', 'offered', 'sent', 'waiting')),
+     inode TEXT,
      stamp TEXT,
+     print TEXT,
      job INTEGER REFERENCES job ON DELETE SET NULL,
      UNIQUE (folder, name)
    ) STRICT;

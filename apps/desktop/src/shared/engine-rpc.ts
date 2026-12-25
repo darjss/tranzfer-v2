@@ -10,8 +10,10 @@ import * as Schema from "effect/Schema";
 import * as Rpc from "effect/rpc/Rpc";
 import * as RpcGroup from "effect/rpc/RpcGroup";
 
+import { CardReport, DriveCount } from "./cards";
 import { CannotUseFolder, Folder, FolderAction, FolderChoice, FolderKind } from "./folders";
-import { Arrival, CannotSend, Job, JobAction, Person, Picked } from "./transfers";
+import { ListedFile, ProjectHelp, ScanProgress } from "./projects";
+import { Arrival, CannotSend, Job, JobAction, Person, Picked, Scanned } from "./transfers";
 
 /** The server turned the one-time code down. */
 export class SignInRefused extends Schema.TaggedError<
@@ -67,6 +69,14 @@ export class EngineRpc extends RpcGroup.make(
     payload: Schema.Struct({ paths: Schema.Array(Schema.String) }),
     success: Picked,
   }),
+  // The same with a Premiere project among them: everything it uses, and where
+  // that is. Reports how far it is and ends with the result.
+  Rpc.make("ScanProject", {
+    error: CannotSend,
+    payload: Schema.Struct({ help: ProjectHelp, paths: Schema.Array(Schema.String) }),
+    stream: true,
+    success: Schema.Union([ScanProgress, Scanned]),
+  }),
   // Null when Tranzfer couldn't be asked.
   Rpc.make("ListPeople", { success: Schema.NullOr(Schema.Array(Person)) }),
   // Stores the job and starts it. It is safe from here on, online or not.
@@ -74,6 +84,15 @@ export class EngineRpc extends RpcGroup.make(
     error: CannotSend,
     payload: Schema.Struct({
       paths: Schema.Array(Schema.String),
+      people: Schema.Array(Person),
+      retentionDays: RetentionDays,
+    }),
+  }),
+  // The same for the files of a scan that somebody agreed to, and only those.
+  Rpc.make("SendListed", {
+    error: CannotSend,
+    payload: Schema.Struct({
+      files: Schema.Array(ListedFile),
       people: Schema.Array(Person),
       retentionDays: RetentionDays,
     }),
@@ -95,13 +114,24 @@ export class EngineRpc extends RpcGroup.make(
     payload: Schema.Struct({
       choice: FolderChoice,
       folder: Schema.Int,
-      item: Schema.NullOr(Schema.Int),
+      items: Schema.Array(Schema.Int),
     }),
   }),
   // What the file manager should point at. Null when nothing of it is there.
   Rpc.make("Where", {
     payload: Schema.Struct({ key: Schema.Int }),
     success: Schema.NullOr(Schema.String),
+  }),
+  // Copies a card and says how it goes, then what came out. Letting go of the
+  // stream stops the copy; the next one continues from what is there.
+  Rpc.make("CopyCard", {
+    payload: Schema.Struct({
+      card: Schema.String,
+      destinations: Schema.Array(Schema.String),
+      drivesWanted: DriveCount,
+    }),
+    stream: true,
+    success: CardReport,
   }),
   Rpc.make("Act", { payload: Schema.Struct({ action: JobAction, key: Schema.Int }) }),
   // The link of an upload, once the server made it.

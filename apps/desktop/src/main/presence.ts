@@ -1,5 +1,6 @@
 import { Notification, powerSaveBlocker } from "electron";
 
+import { CardStage, Verdict } from "../shared/cards";
 import { FolderState } from "../shared/folders";
 import type { Folder } from "../shared/folders";
 import { JobState } from "../shared/transfers";
@@ -9,8 +10,11 @@ import type { Arrival, Job } from "../shared/transfers";
 
 const isWorking = JobState.isAnyOf(["Checking", "Finishing", "Moving"]);
 
-/** One line for the tray: how much of everything unfinished is confirmed. */
-export const trayWords = (jobs: readonly Job[]) => {
+/** One line for the tray: a card first, then how much of everything unfinished is confirmed. */
+export const trayWords = (jobs: readonly Job[], card: CardStage) => {
+  if (CardStage.guards.Copying(card)) {
+    return "Copying a card";
+  }
   const moving = jobs.filter(({ state }) => isWorking(state));
   if (moving.length > 0) {
     const bytes = moving.reduce((total, job) => total + job.bytes, 0);
@@ -54,10 +58,25 @@ export const announceArrivals = (
   }
 };
 
+/** Tells the person what came out of a card copy, once. */
+export const announceCard = (before: CardStage, now: CardStage, open: () => void) => {
+  if (CardStage.guards.Finished(now) && !CardStage.guards.Finished(before)) {
+    const safe = Verdict.guards.SafeToFormat(now.result.verdict);
+    notify(
+      safe ? "Safe to format" : "Don't format the card yet",
+      safe
+        ? "The card is copied to as many drives as you asked for."
+        : "Open Tranzfer to see why and what to do.",
+      open,
+    );
+  }
+};
+
 /**
  * Tells the person about jobs that finished or stopped since the last look. Until
  * this account's inbox was read once, a job seen for the first time is old news.
- * After that it is one a folder started, over before anybody looked.
+ * After that a newer one is what a folder started, over before anybody looked, and
+ * an older one is only listed again because another row was removed.
  */
 export const announce = (
   before: readonly Job[],
@@ -66,9 +85,10 @@ export const announce = (
   open: () => void,
 ) => {
   const last = new Map(before.map((job) => [job.key, job.state]));
+  const newest = Math.max(0, ...last.keys());
   for (const { folder, key, state, title } of now) {
     const was = last.get(key);
-    if (was === undefined ? !settled : JobState.isAnyOf([state._tag])(was)) {
+    if (was === undefined ? !settled || key < newest : JobState.isAnyOf([state._tag])(was)) {
       continue;
     }
     const body = JobState.guards.Done(state)
@@ -106,8 +126,8 @@ export const announceFolders = (
 let blocker: number | undefined;
 
 /** Keeps the computer awake while bytes move, are checked or are being finished, and no longer. */
-export const keepAwake = (jobs: readonly Job[]) => {
-  const working = jobs.some(({ state }) => isWorking(state));
+export const keepAwake = (jobs: readonly Job[], card: CardStage) => {
+  const working = CardStage.guards.Copying(card) || jobs.some(({ state }) => isWorking(state));
   if (working && blocker === undefined) {
     blocker = powerSaveBlocker.start("prevent-app-suspension");
   } else if (!working && blocker !== undefined) {

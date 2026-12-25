@@ -23,7 +23,7 @@ import { Jobs } from "./jobs";
 import { findFolder, mountOf, nameOf } from "./landing";
 import { Live } from "./live";
 import { Session } from "./session";
-import { identify, isLeftOut, isMissing, stampOf, survey } from "./source";
+import { identify, inodeOf, isLeftOut, isMissing, printOf, stampOf, survey } from "./source";
 
 /** Between two looks at something that may still be changing. */
 const LOOK_MS = 5000;
@@ -36,7 +36,7 @@ const SENT_MS = 300_000;
 const QUIET_MS = 30_000;
 const LONGEST_QUIET_MS = 900_000;
 const FINGERPRINTS = 4;
-const LISTED = 6;
+const LISTED = 100;
 
 interface Seen {
   readonly at: number;
@@ -147,24 +147,6 @@ const make = Effect.gen(function* makeFolders() {
         store.setItemState(item.key, "sent");
         return;
       }
-      // Something that was sent and has another name now isn't new.
-      const renamed = store
-        .items(folder.key)
-        .find(
-          ({ name, stamp, state }) =>
-            stamp === found.stamp && (state === "gone" || state === "sent") && !present.has(name),
-        );
-      if (renamed !== undefined) {
-        const job = renamed.job === null ? undefined : store.job(renamed.job, folder.account);
-        if (job === undefined || job.state === "done") {
-          store.renameItem(renamed, item);
-          live.changed();
-        } else {
-          // It reads from the old name. This one is sent once that delivery ended.
-          yield* jobs.recall(job.key);
-        }
-        return;
-      }
       const checked: Effect.Effect<void, DeliveryRefused> = checkFiles(found.files);
       yield* Effect.mapError(checked, ({ reason }) => new CannotSend({ reason }));
       const people = yield* inbox.askPeople;
@@ -180,8 +162,28 @@ const make = Effect.gen(function* makeFolders() {
         isWhole(item, pulse, LOOK_MS);
         return;
       }
+      // Something that was sent and has another name now isn't new.
+      const print = printOf(files);
+      const renamed = store
+        .items(folder.key)
+        .find(
+          ({ name, print: was, state }) =>
+            was === print && (state === "gone" || state === "sent") && !present.has(name),
+        );
+      if (renamed !== undefined) {
+        const job = renamed.job === null ? undefined : store.job(renamed.job, folder.account);
+        if (job === undefined || job.state === "done") {
+          store.renameItem(renamed, item, found.stamp);
+          live.changed();
+        } else {
+          // It reads from the old name. This one is sent once that delivery ended.
+          yield* jobs.recall(job.key);
+        }
+        return;
+      }
       yield* Effect.suspend(() => {
-        const job = store.sendItem(folder, item, found.stamp, deliveryTitle(files), files);
+        const sent = { print, stamp: found.stamp };
+        const job = store.sendItem(folder, item, sent, deliveryTitle(files), files);
         return job === undefined ? Effect.void : jobs.start(job);
       }).pipe(Effect.uninterruptible);
     },
@@ -267,18 +269,27 @@ const make = Effect.gen(function* makeFolders() {
     names: readonly string[],
   ) {
     const present = new Set(names);
-    const known = new Set(store.items(folder.key).map(({ name }) => name));
+    const items = store.items(folder.key);
+    const known = new Set(items.map(({ name }) => name));
+    const undecided = items.filter(
+      ({ name, state }) => !present.has(name) && (state === "left" || state === "offered"),
+    );
     for (const name of names) {
       if (!known.has(name)) {
-        store.noticeItem(folder.key, name);
+        const inode = yield* Effect.promise(async () => await inodeOf(folder.path, name));
+        const renamed = undecided.find((item) => inode !== null && item.inode === inode);
+        if (renamed === undefined) {
+          store.noticeItem(folder.key, name, inode);
+        } else {
+          store.offerAs(renamed.key, name);
+        }
         live.changed();
       }
     }
-    for (const item of store.items(folder.key)) {
-      if (!present.has(item.name)) {
-        leave(folder, item);
-        continue;
-      }
+    for (const item of store.items(folder.key).filter(({ name }) => !present.has(name))) {
+      leave(folder, item);
+    }
+    for (const item of store.items(folder.key).filter(({ name }) => present.has(name))) {
       absentSince.delete(item.key);
       if (item.state === "gone") {
         store.setItemState(item.key, "waiting");
@@ -489,7 +500,11 @@ const make = Effect.gen(function* makeFolders() {
         catch: () => refused("unreadable"),
         try: async () => {
           const path = await findFolder(picked, null);
-          return { mount: await mountOf(path), names: await readdir(path), path };
+          const names = (await readdir(path)).filter((name) => !isLeftOut(name));
+          const items = await Promise.all(
+            names.map(async (name) => ({ inode: await inodeOf(path, name), name })),
+          );
+          return { items, mount: await mountOf(path), path };
         },
       });
       // Another disk in the same place would be taken for this one, and sent.
@@ -508,12 +523,7 @@ const make = Effect.gen(function* makeFolders() {
         return yield* refused("disconnected");
       }
       if (kind === "send") {
-        store.addSendFolder(
-          account,
-          place,
-          person,
-          place.names.filter((name) => !isLeftOut(name)),
-        );
+        store.addSendFolder(account, place, person, place.items);
       } else {
         const times = deliveries.map(({ createdAt }) => createdAt.getTime());
         store.setLandFolder(account, place, person, Math.max(0, ...times));
@@ -521,12 +531,12 @@ const make = Effect.gen(function* makeFolders() {
       yield* startAll(account);
       live.changed();
     }),
-    /** What a person decided about one item, or about all of them when it is null. */
-    choose: (key: number, item: number | null, choice: FolderChoice) =>
+    /** What a person decided about these items. */
+    choose: (key: number, items: readonly number[], choice: FolderChoice) =>
       withFolder(key, ({ account, state }) =>
         Effect.gen(function* choose() {
           for (const open of store.openItems(key)) {
-            if (open.state === "offered" && (item === null || item === open.key)) {
+            if (open.state === "offered" && items.includes(open.key)) {
               store.setItemState(open.key, choice === "send" ? "waiting" : "left");
             }
           }

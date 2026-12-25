@@ -65,14 +65,15 @@ const Card = (props: { folder: Folder; send: Send }) => {
   const act = (action: FolderAction) => {
     props.send(Intent.cases.ActOnFolder.make({ action, key: props.folder.key }));
   };
-  const choose = (item: number | null, choice: FolderChoice) => {
-    props.send(Intent.cases.ChooseItem.make({ choice, folder: props.folder.key, item }));
+  const choose = (items: readonly number[], choice: FolderChoice) => {
+    props.send(Intent.cases.ChooseItem.make({ choice, folder: props.folder.key, items }));
   };
   const stopped = () => FolderState.isAnyOf(["Disconnected", "Paused"])(props.folder.state);
   const trouble = () => FolderState.isAnyOf(["Disconnected", "Missing"])(props.folder.state);
   const offered = () =>
-    props.folder.items.filter(({ state }) => FolderItemState.isAnyOf(["Changed", "Offered"])(state))
-      .length;
+    props.folder.items.flatMap(({ key, state }) =>
+      FolderItemState.isAnyOf(["Changed", "Offered"])(state) ? [key] : [],
+    );
   return (
     <li class={card}>
       <h4 class={name} title={props.folder.name}>
@@ -95,12 +96,21 @@ const Card = (props: { folder: Folder; send: Send }) => {
         {folderWords(props.folder)}
       </p>
       <Show when={props.folder.items.length > 0}>
-        <ul class={css({ display: "grid", gap: "2", listStyle: "none", mt: "3" })}>
+        <ul
+          class={css({
+            display: "grid",
+            gap: "2",
+            listStyle: "none",
+            maxH: "72",
+            mt: "3",
+            overflowY: "auto",
+          })}
+        >
           <For each={props.folder.items} keyed={(item) => item.key}>
             {(item) => (
               <Item
                 choose={(choice) => {
-                  choose(item().key, choice);
+                  choose([item().key], choice);
                 }}
                 item={item()}
               />
@@ -138,11 +148,11 @@ const Card = (props: { folder: Folder; send: Send }) => {
         }
       >
         <div class={buttons}>
-          <Show when={offered() > 1}>
+          <Show when={offered().length > 1}>
             <Button
               look="small"
               onClick={() => {
-                choose(null, "send");
+                choose(offered(), "send");
               }}
             >
               Send all of these
@@ -150,7 +160,7 @@ const Card = (props: { folder: Folder; send: Send }) => {
             <Button
               look="small"
               onClick={() => {
-                choose(null, "leave");
+                choose(offered(), "leave");
               }}
             >
               Send none

@@ -5,12 +5,19 @@ import * as FiberSet from "effect/FiberSet";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Queue from "effect/Queue";
+import * as Semaphore from "effect/Semaphore";
+import * as Stream from "effect/Stream";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import type { FromClientEncoded } from "effect/rpc/RpcMessage";
 import * as RpcSerialization from "effect/rpc/RpcSerialization";
 import * as RpcServer from "effect/rpc/RpcServer";
 
+import type { CardReport } from "../shared/cards";
 import { EngineRpc, Unreachable } from "../shared/engine-rpc";
+import type { ScanProgress } from "../shared/projects";
+import type { CannotSend, Scanned } from "../shared/transfers";
+import { copyCard } from "./cards/copy-card";
+import { disksOf } from "./cards/drives";
 import { Downloads } from "./downloads";
 import { Folders } from "./folders";
 import { Inbox } from "./inbox";
@@ -18,6 +25,7 @@ import { JobStore } from "./job-store";
 import { Jobs } from "./jobs";
 import { Live } from "./live";
 import { LocalDatabase } from "./local-database";
+import { scan } from "./projects/scan";
 import { Server } from "./server";
 import { Session } from "./session";
 import { inspect } from "./source";
@@ -25,6 +33,9 @@ import { Uploads } from "./uploads";
 
 // main/engine.ts passes these when it forks this process.
 const [origin = "", dataDir = "", version = ""] = process.argv.slice(2);
+
+const CARD_REPORT_GAP = "250 millis";
+const SCAN_REPORT_GAP = "100 millis";
 
 const Handlers = EngineRpc.toLayer(
   Effect.gen(function* engineHandlers() {
@@ -36,12 +47,41 @@ const Handlers = EngineRpc.toLayer(
     const server = yield* Server;
     const current = yield* Session;
     const uploads = yield* Uploads;
+    // One that was just cancelled may still be putting its files away.
+    const copying = yield* Semaphore.make(1);
     return EngineRpc.of({
       Act: ({ action, key }) => jobs.act(key, action),
       ActOnFolder: ({ action, key }) => folders.act(key, action),
       AddFolder: ({ connection, kind, path }) => folders.add(kind, path, connection),
       Attend: ({ active }) => inbox.attend(active),
-      ChooseItem: ({ choice, folder, item }) => folders.choose(folder, item, choice),
+      ChooseItem: ({ choice, folder, items }) => folders.choose(folder, items, choice),
+      CopyCard: (input) =>
+        // The window shows the newest, so a slow reader skips the rest.
+        Stream.callback<typeof CardReport.Type>(
+          (queue) =>
+            copying
+              .withPermit(
+                copyCard({
+                  ...input,
+                  disksOf,
+                  tell: (progress) => {
+                    Queue.offerUnsafe(queue, progress);
+                  },
+                }),
+              )
+              .pipe(
+                Effect.tap((result) => Queue.offer(queue, result)),
+                Effect.andThen(Queue.end(queue)),
+              ),
+          { bufferSize: 1, strategy: "sliding" },
+        ).pipe(
+          Stream.flatMap((report) =>
+            Stream.concat(
+              Stream.succeed(report),
+              Stream.fromEffectDrain(Effect.sleep(CARD_REPORT_GAP)),
+            ),
+          ),
+        ),
       Download: ({ delivery, folder }) =>
         Effect.flatMap(downloads.start(delivery, folder), (key) =>
           key === undefined ? Effect.void : jobs.start(key),
@@ -82,9 +122,32 @@ const Handlers = EngineRpc.toLayer(
           ),
           Effect.tap(({ principal }) => current.begin(principal, session)),
         ),
+      ScanProject: ({ help, paths }) =>
+        Stream.callback<ScanProgress | Scanned, CannotSend>(
+          (queue) =>
+            scan(paths, help, (progress) => {
+              Queue.offerUnsafe(queue, progress);
+            }).pipe(
+              Effect.tap((result) => Queue.offer(queue, result)),
+              Effect.andThen(Queue.end(queue)),
+            ),
+          { bufferSize: 1, strategy: "sliding" },
+        ).pipe(
+          Stream.flatMap((report) =>
+            Stream.concat(
+              Stream.succeed(report),
+              Stream.fromEffectDrain(Effect.sleep(SCAN_REPORT_GAP)),
+            ),
+          ),
+        ),
       Send: ({ paths, people, retentionDays }) =>
         Effect.flatMap(
           uploads.send(paths, people, retentionDays),
+          Option.match({ onNone: () => Effect.void, onSome: jobs.start }),
+        ),
+      SendListed: ({ files, people, retentionDays }) =>
+        Effect.flatMap(
+          uploads.sendListed(files, people, retentionDays),
           Option.match({ onNone: () => Effect.void, onSome: jobs.start }),
         ),
       SignOut: ({ session }) =>

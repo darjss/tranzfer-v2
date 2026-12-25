@@ -345,16 +345,16 @@ layer(Target.layer)("staging deliveries", (it) => {
         expect(early._tag).toBe("LinkNotExpired");
         const madeUp = yield* Effect.flip(anon.AskForLink({ token: tampered, ...words }));
         expect(madeUp).toEqual(badLink);
-        const live = yield* Effect.flip(
+        const unknown = yield* Effect.flip(
           api.CreateDelivery({
             files: [{ ...newDelivery.files[0], id: TransferId.make(randomUUID()) }],
             id: DeliveryId.make(randomUUID()),
             retentionDays: 1,
-            revives: deliveryId,
+            revives: DeliveryId.make(randomUUID()),
             title: "Ep31",
           }),
         );
-        expect(live._tag).toBe("DeliveryNotRevivable");
+        expect(unknown._tag).toBe("DeliveryNotRevivable");
 
         // Bringing a link back compares picked files with R2's ETags, so their
         // form matters: the MD5 of the parts' MD5s and their count, or the
@@ -367,6 +367,137 @@ layer(Target.layer)("staging deliveries", (it) => {
           "Ep31/small.txt": `"${md5(md5(small)).toString("hex")}-1"`,
         });
       }).pipe(Effect.ensuring(cleanup(api, delivery.id)));
+    }),
+  );
+
+  it.effect("versions · one link serves version 1 until version 2 is whole, then version 2", () =>
+    Effect.gen(function* versions() {
+      const { anon, api } = yield* Target;
+      const kept = randomBytes(2 * MIB);
+      const cut = randomBytes(MIB);
+      const fixed = randomBytes(MIB);
+      const extra = randomBytes(8 * 1024);
+      const create = (files: readonly (readonly [string, Buffer])[]): NewDelivery => ({
+        files: files.map(([path, bytes]) => ({
+          contentType: null,
+          fingerprint: { sha256: sha256(bytes), version: 1 },
+          id: TransferId.make(randomUUID()),
+          lastModified: Date.now(),
+          path,
+          size: bytes.length,
+        })),
+        id: DeliveryId.make(randomUUID()),
+        retentionDays: 1,
+        title: "Cut",
+      });
+      const one = [
+        ["cut.mov", cut],
+        ["dropped.txt", extra],
+        ["kept.mov", kept],
+      ] as const;
+      const two = [
+        ["added.txt", extra],
+        ["cut.mov", fixed],
+        ["kept.mov", kept],
+      ] as const;
+      const digests = (files: readonly (readonly [string, Buffer])[]) =>
+        Object.fromEntries(files.map(([path, bytes]) => [path, sha256(bytes)]));
+      const download = (files: readonly { readonly path: string; readonly url: string }[]) =>
+        Effect.map(
+          Effect.forEach(files, ({ path, url }) =>
+            Effect.promise(async () => [path, sha256((await send("GET", url)).body)] as const),
+          ),
+          Object.fromEntries,
+        );
+
+      const first = yield* api.CreateDelivery(create(one));
+      yield* Effect.gen(function* firstUp() {
+        for (const [index, [, bytes]] of one.entries()) {
+          const transfer = yield* required(first.transfers[index], "version 1 lost a file");
+          yield* uploadWhole(api, transfer.objectKey, bytes);
+          yield* finalize(api, transfer.id);
+        }
+        const token = LinkToken.make(first.link.slice("/d/".length));
+
+        const second = yield* api.CreateDelivery({ ...create(two), revives: first.id });
+        yield* Effect.gen(function* secondUp() {
+          expect(second).toMatchObject({ link: first.link, status: "open", version: 2 });
+          const rival = yield* Effect.flip(
+            api.CreateDelivery({ ...create(two), revives: first.id }),
+          );
+          expect(rival._tag).toBe("DeliveryNotRevivable");
+          const [added, changed, same] = second.transfers;
+          for (const [transfer, bytes] of [
+            [added, extra],
+            [changed, fixed],
+          ] as const) {
+            const { id, objectKey } = yield* required(transfer, "version 2 lost a file");
+            yield* uploadWhole(api, objectKey, bytes);
+            yield* finalize(api, id);
+          }
+
+          // Two of three files are in. The link still serves version 1, whole.
+          const during = yield* anon.OpenLink({ token });
+          expect(during).toMatchObject({ changes: null, deliveryId: first.id, version: 1 });
+          expect(yield* download(during.files)).toEqual(digests(one));
+
+          // The file that didn't change is copied from version 1, not uploaded.
+          const { id: keptId, objectKey } = yield* required(same, "version 2 lost a file");
+          const stored = yield* api.ListStored({ deliveryId: second.id });
+          const { sourceId } = yield* required(
+            stored.find(({ transferId }) => transferId === keptId),
+            "the unchanged file isn't offered",
+          );
+          const mpuId = yield* createUpload(api, objectKey);
+          const copy = yield* api.SignCopy({
+            partNumber: 1,
+            sourceId,
+            transferId: keptId,
+            uploadId: mpuId,
+          });
+          const copied = yield* Effect.promise(
+            async () => await send("PUT", copy.url, undefined, undefined, copy.headers),
+          );
+          const etag = md5(kept).toString("hex");
+          expect(copied.body.toString("utf-8")).toContain(etag);
+          const complete = yield* api.SignUpload({
+            key: objectKey,
+            request: UploadRequest.cases.Complete.make({ uploadId: mpuId }),
+          });
+          yield* Effect.promise(
+            async () => await send("POST", complete.url, completeXml([etag]), "application/xml"),
+          );
+          expect((yield* finalize(api, keptId)).status).toBe("ready");
+
+          const after = yield* anon.OpenLink({ token });
+          expect(after).toMatchObject({
+            changes: { added: ["added.txt"], changed: ["cut.mov"], removed: ["dropped.txt"] },
+            deliveryId: second.id,
+            version: 2,
+          });
+          expect(yield* download(after.files)).toEqual(digests(two));
+          // Somebody who began with version 1 can still finish it.
+          expect(yield* download(during.files)).toEqual(digests(one));
+
+          // A late word about version 1 says nothing about version 2.
+          yield* anon.ReportDownload({
+            deliveryId: first.id,
+            event: "saved",
+            path: "cut.mov",
+            token,
+          });
+          const listed = yield* api.ListDeliveries();
+          expect(listed.find(({ id }) => id === first.id)).toBeUndefined();
+          expect(listed.find(({ id }) => id === second.id)).toMatchObject({
+            download: null,
+            previous: { id: first.id, status: "ready" },
+          });
+
+          // Cancelling it ends the link, and version 1 doesn't come back.
+          yield* api.CancelDelivery({ deliveryId: second.id });
+          expect((yield* Effect.flip(anon.OpenLink({ token })))._tag).toBe("LinkNotFound");
+        }).pipe(Effect.ensuring(cleanup(api, second.id)));
+      }).pipe(Effect.ensuring(cleanup(api, first.id)));
     }),
   );
 

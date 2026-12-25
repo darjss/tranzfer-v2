@@ -53,16 +53,24 @@ const source = new Map([
 const bytesOf = (path: string) =>
   Uint8Array.from({ length: source.get(path) ?? 0 }, (_, index) => (index * 7 + path.length) % 251);
 
-const sharedFile = (path: string, size: number) => ({ path, size, url: `https://r2.test/${path}` });
+// Without a stored hash nothing on disk can be proven to be this file.
+const sharedFile = (path: string, size: number) => ({
+  etag: null,
+  path,
+  size,
+  url: `https://r2.test/${path}`,
+});
 
 const SHARED_ID = DeliveryId.make(crypto.randomUUID());
 const delivery: SharedDelivery = {
+  changes: null,
   deliveryId: SHARED_ID,
   expiresAt: new Date("2026-10-12T08:00:00Z"),
   files: [...source].map(([path, size]) => sharedFile(path, size)),
   note: "",
   senderName: "Sender",
   title: "Card",
+  version: 1,
 };
 
 // The picked folder, in memory. Writes land only on close(), like Chromium's
@@ -119,6 +127,7 @@ const TOKEN = LinkToken.make("token");
 
 // The same delivery in a named person's inbox, where a transfer id stands for a file.
 const inboxFiles = delivery.files.map(({ path, size }) => ({
+  etag: null,
   id: TransferId.make(crypto.randomUUID()),
   path,
   saved: false,
@@ -170,6 +179,7 @@ const makeWorld = (
           ListDeliveryEmails: () => Effect.die("unused"),
           ListFileRequests: () => Effect.succeed([]),
           ListInbox: () => Effect.succeed([]),
+          ListInboxChanges: () => Effect.succeed(null),
           ListInboxFiles: () => Effect.succeed(inboxFiles),
           ListSentFiles: () => Effect.die("unused"),
           ListStored: () => Effect.die("unused"),
@@ -304,7 +314,9 @@ describe("SaveAll", () => {
       render(() => (
         <RuntimeContext value={runtime}>
           <SaveAll
-            access={viaLink ? { token: TOKEN, unlock } : { deliveryId }}
+            access={
+              viaLink ? { deliveryId: SHARED_ID, link: { token: TOKEN, unlock } } : { deliveryId }
+            }
             delivery={delivery}
           />
         </RuntimeContext>
@@ -428,7 +440,10 @@ describe("SaveAll", () => {
     const { runtime } = makeWorld({ shared: () => Effect.succeed(revived) });
     render(() => (
       <RuntimeContext value={runtime}>
-        <SaveAll access={{ token: TOKEN }} delivery={revived} />
+        <SaveAll
+          access={{ deliveryId: revived.deliveryId, link: { token: TOKEN } }}
+          delivery={revived}
+        />
       </RuntimeContext>
     ));
     screen.getByRole("button", { name: "Download all" }).click();
@@ -463,15 +478,117 @@ describe("SaveAll", () => {
     });
     render(() => (
       <RuntimeContext value={runtime}>
-        <SaveAll access={{ token: TOKEN }} delivery={delivery} />
+        <SaveAll access={{ deliveryId: SHARED_ID, link: { token: TOKEN } }} delivery={delivery} />
       </RuntimeContext>
     ));
     screen.getByRole("button", { name: "Download all" }).click();
     expect(await screen.findByRole("alert")).toHaveTextContent(
-      "The sender uploaded the files again while you were saving. Reload this page to save the new ones.",
+      "The sender sent a new version since you opened this page.",
     );
     expect(fetched.mock.calls.length).toBeLessThanOrEqual(3);
     expect([...disk.files.values()].every((content) => content.length === 0)).toBe(true);
+    await runtime.dispose();
+  });
+
+  // Ways a new version could cost bytes or files: a proven copy downloads
+  // again, a file of the same size counts as proven, one storage can't vouch
+  // for is trusted, or an older file is written over.
+  it("saves a new version beside the last one, downloading only what isn't proven to be there", async () => {
+    // Stands in for the hashing worker: here an ETag is the path whose bytes it names.
+    vi.stubGlobal(
+      "Worker",
+      class extends EventTarget {
+        postMessage({ etag, file }: { etag: string; file: Blob }) {
+          void file.arrayBuffer().then((held) => {
+            const ok = String(new Uint8Array(held)) === String(bytesOf(etag));
+            this.dispatchEvent(new MessageEvent("message", { data: { ok } }));
+          });
+        }
+        terminate() {}
+      },
+    );
+    const disk = makeDisk();
+    const older = new Map([
+      ["Card/A001/clip1.mov", bytesOf("Card/A001/clip1.mov")],
+      ["Card/A001/clip2.mov", new Uint8Array(5000).fill(2)],
+      ["Card/B002/clip3.mov", bytesOf("Card/B002/clip3.mov")],
+      ["Card/gone.mov", new Uint8Array(3).fill(3)],
+      ["notes.txt", bytesOf("notes.txt")],
+    ]);
+    for (const [path, content] of older) {
+      disk.files.set(path, content);
+    }
+    window.showDirectoryPicker = async () => await Promise.resolve(disk.root);
+    const asked: string[] = [];
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const path = new Request(input).url.replace("https://r2.test/", "");
+      asked.push(path);
+      return await Promise.resolve(new Response(bytesOf(path)));
+    });
+    const next: SharedDelivery = {
+      ...delivery,
+      changes: { added: [], changed: ["Card/A001/clip2.mov"], removed: ["Card/gone.mov"] },
+      files: delivery.files.map((file) => ({
+        ...file,
+        etag: file.path === "Card/B002/clip3.mov" ? null : file.path,
+      })),
+      version: 2,
+    };
+    const { reports, runtime } = makeWorld({ shared: () => Effect.succeed(next) });
+    render(() => (
+      <RuntimeContext value={runtime}>
+        <LinkPage token={TOKEN} />
+      </RuntimeContext>
+    ));
+    expect(await screen.findByRole("heading", { name: "Version 2" })).toBeInTheDocument();
+    expect(
+      screen.getByText("Since version 1: 1 changed, 1 removed, 3 unchanged."),
+    ).toBeInTheDocument();
+    expect(screen.getByText("Card/gone.mov")).toBeInTheDocument();
+
+    screen.getByRole("button", { name: "Download all" }).click();
+    expect(await screen.findByRole("status")).toHaveTextContent("All 4 files are in Recipient.");
+    expect(screen.getByText(/^2 files were already there/u)).toBeVisible();
+    expect(asked.toSorted()).toEqual(["Card/A001/clip2.mov", "Card/B002/clip3.mov"]);
+    expect(Object.fromEntries(disk.files)).toEqual(
+      Object.fromEntries([
+        ...older,
+        ["Card/A001/clip2 (2).mov", bytesOf("Card/A001/clip2.mov")],
+        ["Card/B002/clip3 (2).mov", bytesOf("Card/B002/clip3.mov")],
+      ]),
+    );
+    // Files this save didn't write are never its to continue or write over.
+    expect([...(remembered.get(SHARED_ID)?.names.keys() ?? [])].toSorted()).toEqual([
+      "Card/A001/clip2.mov",
+      "Card/B002/clip3.mov",
+    ]);
+    // The sender hears about the whole version, not only what was fetched.
+    await vi.waitFor(() => {
+      expect(reports.filter((line) => line.startsWith("saved"))).toHaveLength(4);
+    });
+    vi.unstubAllGlobals();
+    await runtime.dispose();
+  });
+
+  it("a click on a page the link has moved on from shows the new version, not its file", async () => {
+    let served = delivery;
+    const { reports, runtime } = makeWorld({ shared: () => Effect.sync(() => served) });
+    render(() => (
+      <RuntimeContext value={runtime}>
+        <LinkPage token={TOKEN} />
+      </RuntimeContext>
+    ));
+    const old = await screen.findByRole("link", { name: /Download notes\.txt/u });
+    served = {
+      ...delivery,
+      changes: { added: ["credits.txt"], changed: [], removed: [] },
+      deliveryId: DeliveryId.make(crypto.randomUUID()),
+      files: [...delivery.files, sharedFile("credits.txt", 5)],
+      version: 2,
+    };
+    fireEvent.click(old);
+    expect(await screen.findByRole("link", { name: /Download credits\.txt/u })).toBeInTheDocument();
+    expect(reports).toEqual([]);
     await runtime.dispose();
   });
 
@@ -529,7 +646,10 @@ describe("SaveAll", () => {
     render(() => (
       <RuntimeContext value={runtime}>
         <SaveAll
-          access={{ token: TOKEN, unlock: UnlockToken.make("an-old-unlock") }}
+          access={{
+            deliveryId: SHARED_ID,
+            link: { token: TOKEN, unlock: UnlockToken.make("an-old-unlock") },
+          }}
           delivery={delivery}
         />
       </RuntimeContext>
@@ -544,7 +664,7 @@ describe("SaveAll", () => {
     const { runtime } = makeWorld();
     render(() => (
       <RuntimeContext value={runtime}>
-        <SaveAll access={{ token: TOKEN }} delivery={delivery} />
+        <SaveAll access={{ deliveryId: SHARED_ID, link: { token: TOKEN } }} delivery={delivery} />
       </RuntimeContext>
     ));
     flush();

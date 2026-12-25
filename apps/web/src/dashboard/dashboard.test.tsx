@@ -6,6 +6,7 @@ import {
   AccessCodeRefused,
   Api,
   Authenticated,
+  ConnectionId,
   CurrentPrincipal,
   DeliveryId,
   InvalidUpload,
@@ -74,7 +75,9 @@ const delivery = (
   link: `/d/${title}`,
   note: "",
   openCount: 0,
+  previous: null,
   recipients: [],
+  replacement: null,
   retentionDays: 3,
   status,
   title,
@@ -86,6 +89,7 @@ const delivery = (
     state: status === "ready" ? "complete" : "uploading",
   })),
   uploader: null,
+  version: 1,
 });
 
 // The API side of the dashboard, in memory: a server list the fake cancel
@@ -185,6 +189,7 @@ const makeWorld = (
           ListDeliveryEmails: () => Effect.sync(() => emailRows.toReversed()),
           ListFileRequests: () => Effect.succeed([]),
           ListInbox: () => Effect.succeed([]),
+          ListInboxChanges: () => Effect.die("unused"),
           ListInboxFiles: () => Effect.die("unused"),
           // Storage kept no hash here, so a file of the same size can't be compared.
           ListSentFiles: ({ deliveryId }) =>
@@ -1431,6 +1436,127 @@ describe("dashboard reactivity", () => {
     // It can still be brought back; nobody is waiting any more.
     expect(screen.getByText("Bring the link back")).toBeInTheDocument();
     expect(artifact).toHaveNoDiagnostics({ allow: ["OPTIMISTIC_REVERTED"] });
+    await runtime.dispose();
+  });
+
+  // Ways a new version could go wrong here: files the pick forgot vanish
+  // without a word, two cameras' clips of one name trade places, somebody it
+  // was for is dropped, or "Received" is claimed for the version they lack.
+  it("a new version keeps its files' paths and asks before leaving any out", async () => {
+    const people = (["received", "disconnected"] as const).map((status, index) => ({
+      email: `${index}@test`,
+      id: ConnectionId.make(crypto.randomUUID()),
+      name: `Person ${index}`,
+      receivedVersion: 1,
+      status,
+    }));
+    const live: Delivery = {
+      ...delivery("Card", "ready", [3, 5, 5]),
+      recipients: people,
+    };
+    const paths = ["Card/A/clip.mov", "Card/B/clip.mov", "Card/notes.txt"];
+    const shown: Delivery = {
+      ...live,
+      transfers: live.transfers.map((transfer, index) => ({
+        ...transfer,
+        path: paths[index] ?? "",
+      })),
+    };
+    const [row, setRow] = createSignal(shown);
+    const runtime = makeWorld([shown]);
+    const sent: { files: string[]; recipients: readonly string[] }[] = [];
+    const cancelled: string[] = [];
+    const cancel = async (id: DeliveryId) => {
+      cancelled.push(id);
+      return await nothingToReport();
+    };
+    render(() => (
+      <RuntimeContext value={runtime}>
+        <DeliverySheet
+          cancel={cancel}
+          close={noop}
+          delivery={row()}
+          online
+          revival={{
+            ...revival,
+            connected: people.slice(0, 1),
+            send: async (chosen, _days, recipients) => {
+              sent.push({
+                files: chosen.map(({ file, path }) => `${path} ${file.size}`),
+                recipients,
+              });
+              return await nothingToReport();
+            },
+          }}
+          setPassword={nothingToReport}
+        />
+      </RuntimeContext>
+    ));
+    flush();
+    const pick = (files: Record<string, string>) => {
+      const picker = document.querySelector<HTMLInputElement>('input[type="file"]');
+      if (picker === null) {
+        throw new Error("the sheet has no file input");
+      }
+      fireEvent.change(picker, {
+        target: {
+          files: Object.entries(files).map(([path, content]) =>
+            Object.assign(new File([content], path.split("/").at(-1) ?? ""), {
+              relativePath: path,
+            }),
+          ),
+        },
+      });
+    };
+    expect(screen.getByText("Received")).toBeInTheDocument();
+    expect(screen.getByText("No longer connected, has version 1")).toBeInTheDocument();
+
+    // A renamed top folder, with both clips changed and the notes forgotten.
+    pick({ "Card v2/A/clip.mov": "longer", "Card v2/B/clip.mov": "abc", "Card v2/new.mov": "n" });
+    const warning = await screen.findByRole("alert", { hidden: true });
+    expect(
+      within(warning)
+        .getAllByRole("listitem", { hidden: true })
+        .map((item) => item.textContent),
+    ).toEqual(["Card/notes.txt isn't in what you picked"]);
+    expect(sent).toEqual([]);
+    button("Send 3 files as version 2").click();
+    await vi.waitFor(() => {
+      expect(sent).toEqual([
+        {
+          files: ["Card/A/clip.mov 6", "Card/B/clip.mov 3", "Card v2/new.mov 1"],
+          recipients: [people[0]?.id],
+        },
+      ]);
+    });
+
+    // While it uploads there is no second one to start, and a cancel says what it costs.
+    const nextId = DeliveryId.make(crypto.randomUUID());
+    setRow({ ...shown, replacement: { id: nextId, status: "open" } });
+    flush();
+    expect(screen.getByText("Version 2 is uploading")).toBeInTheDocument();
+    expect(screen.queryByText("Send a new version")).toBeNull();
+    button("Cancel delivery").click();
+    flush();
+    expect(
+      screen.getByText(/The link stops working until version 2 is uploaded/u),
+    ).toBeInTheDocument();
+
+    // After the switch, version 2 says what is left of version 1.
+    const [first] = people;
+    setRow({
+      ...shown,
+      id: nextId,
+      previous: { expiresAt: new Date("2026-10-02T08:00:00Z"), id: shown.id, status: "ready" },
+      recipients: first === undefined ? [] : [{ ...first, status: "notOpened" }],
+      version: 2,
+    });
+    flush();
+    expect(screen.getByText("Not opened yet, has version 1")).toBeInTheDocument();
+    button("Delete them now").click();
+    await vi.waitFor(() => {
+      expect(cancelled).toEqual([shown.id]);
+    });
     await runtime.dispose();
   });
 

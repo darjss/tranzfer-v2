@@ -26,6 +26,7 @@ import {
   onDisk,
   openLanded,
   openPart,
+  syncLanding,
   writeFully,
 } from "./landing";
 import { Live } from "./live";
@@ -232,24 +233,28 @@ const make = Effect.gen(function* makeDownloads() {
     if (yield* disk(file.path, async () => await finishLanding(temp, target))) {
       return true;
     }
-    // The old name is gone and something has the new one. It is ours only if
-    // it holds the delivery's bytes.
+    // Something may have the new name. It is ours only if it holds the
+    // delivery's bytes. An old name still there then stays: after a power cut
+    // on FAT the two can share their bytes.
     return yield* disk(file.path, async () => {
-      const unfinished = await openLanded(temp);
-      if (unfinished !== undefined) {
-        await unfinished.close();
-        return false;
-      }
       const landed = await openLanded(target);
       try {
-        return (
-          landed !== undefined &&
-          (await landed.stat()).size === file.size &&
-          (await verify(landed, file.size, etag)) === "intact"
-        );
+        if (
+          landed === undefined ||
+          (await landed.stat()).size !== file.size ||
+          (await verify(landed, file.size, etag)) !== "intact"
+        ) {
+          return false;
+        }
       } finally {
         await landed?.close();
       }
+      await syncLanding(target);
+      if (file.size === 0) {
+        // No bytes to share.
+        await dropPart(temp);
+      }
+      return true;
     });
   });
 
@@ -349,16 +354,22 @@ const make = Effect.gen(function* makeDownloads() {
     cancel: (job: JobRow) =>
       Effect.forEach(
         store.downloads(job.key).filter(({ state }) => state === "pending"),
-        ({ temp }) =>
+        (file) => {
+          const { temp } = file;
           // A disk that is out keeps its unfinished file.
-          temp === null
+          return temp === null
             ? Effect.void
-            : Effect.ignore(
-                disk(null, async () => {
-                  await dropPart(temp);
-                }),
-                { log: true },
-              ),
+            : recover(file).pipe(
+                Effect.flatMap((landed) =>
+                  landed
+                    ? Effect.void
+                    : disk(null, async () => {
+                        await dropPart(temp);
+                      }),
+                ),
+                Effect.ignore({ log: true }),
+              );
+        },
         { discard: true },
       ),
 
