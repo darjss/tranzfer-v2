@@ -171,7 +171,8 @@ const make = Effect.gen(function* makeDownloads() {
         }
         // Not reading on is what slows the sender down.
         for (let left = value.byteLength; left > 0;) {
-          left -= await lane.take(left, signal, beat);
+          left -= await lane.take(left, signal);
+          beat();
         }
         await onDisk(file.path, async () => {
           await writeFully(handle, value, at);

@@ -2,7 +2,7 @@ import type { DeliveryRefusal } from "@tranzfer/contracts";
 import * as Match from "effect/Match";
 
 import type { Limits } from "../shared/pace";
-import { estimateWords, momentWords, spanWords } from "../shared/times";
+import { estimateWords, momentWords, spanWords, time } from "../shared/times";
 import type { CannotSend, Job, Problem, Way } from "../shared/transfers";
 import { JobState } from "../shared/transfers";
 
@@ -79,9 +79,8 @@ export const wayWords = ({ arrival, how }: Way) => {
 const clock = (minute: number) => {
   const date = new Date();
   date.setHours(0, minute, 0, 0);
-  return hour.format(date);
+  return time.format(date);
 };
-const hour = new Intl.DateTimeFormat(undefined, { hour: "2-digit", minute: "2-digit" });
 
 export const limitWords = ({ hours, receiveMbps, sendMbps }: Limits) => {
   const parts = [

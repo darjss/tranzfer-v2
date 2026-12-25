@@ -115,8 +115,9 @@ const make = Effect.gen(function* makeUploads() {
         source,
         file.path,
         range,
-        async (most) => await lane.take(most, signal, beat),
+        async (most) => await lane.take(most, signal),
         (bytes) => {
+          beat();
           sent += bytes;
           live.inFlight(file.job, bytes);
         },

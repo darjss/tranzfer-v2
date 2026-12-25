@@ -1,12 +1,13 @@
-/** What one turn may take is about an eighth of a second's worth, so a new limit holds at once. */
+/**
+ * What one turn may take is about an eighth of a second's worth. So a new limit
+ * holds at once, and even at the slowest nobody waits long enough to look dead.
+ */
 const TURNS_PER_SECOND = 8;
 const SMALLEST_TURN = 16 * 1024;
 /** What may be caught up after a late timer or a quiet moment. */
 const CATCH_UP_MS = 500;
-const LONGEST_NAP_MS = 1000;
 
 interface Waiting {
-  readonly beat: () => void;
   readonly go: (bytes: number) => void;
   readonly most: number;
 }
@@ -39,11 +40,7 @@ export const limiterOf = (limit: () => number | null, onMoved: (bytes: number) =
         const now = performance.now();
         paid = Math.max(paid, now - CATCH_UP_MS);
         if (paid > now) {
-          // Waiting here is our own doing, not a dead connection.
-          for (const { beat } of queue) {
-            beat();
-          }
-          timer = setTimeout(serve, Math.min(paid - now, LONGEST_NAP_MS));
+          timer = setTimeout(serve, paid - now);
           return;
         }
         bytes = Math.min(bytes, Math.max(Math.floor(rate / TURNS_PER_SECOND), SMALLEST_TURN));
@@ -60,14 +57,12 @@ export const limiterOf = (limit: () => number | null, onMoved: (bytes: number) =
     /** The limit may have changed. */
     changed: serve,
     /** Resolves to how many bytes may move now, `most` or fewer. */
-    take: async (most: number, signal: AbortSignal, beat: () => void) =>
+    take: async (most: number, signal: AbortSignal) =>
       await new Promise<number>((resolve, reject) => {
         signal.throwIfAborted();
         const waiting: Waiting = {
-          beat,
           go: (bytes) => {
             signal.removeEventListener("abort", giveUp);
-            beat();
             resolve(bytes);
           },
           most,
