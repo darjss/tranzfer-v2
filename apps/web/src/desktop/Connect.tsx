@@ -66,7 +66,7 @@ const Confirm = (props: { request: DesktopSignIn }) => {
     setFailure(undefined);
     try {
       const response = await fetch("/api/auth/desktop/authorize", {
-        body: JSON.stringify({ challenge: props.request.challenge }),
+        body: JSON.stringify({ challenge: props.request.challenge, userId: me().id }),
         headers: { "content-type": "application/json" },
         method: "POST",
       });
@@ -76,6 +76,11 @@ const Confirm = (props: { request: DesktopSignIn }) => {
       }
       if (response.status === 401) {
         location.replace(withDesktopRequest("/sign-in"));
+        return;
+      }
+      if (response.status === 409) {
+        // Another tab changed accounts. Show the new one and ask again.
+        location.reload();
         return;
       }
       setFailure(

@@ -8,6 +8,7 @@ import {
   partSize,
   TransferId,
   UploadRequest,
+  UserId,
 } from "@tranzfer/contracts";
 import type { NewDelivery } from "@tranzfer/contracts";
 import * as Effect from "effect/Effect";
@@ -569,8 +570,9 @@ layer(Target.layer)("staging deliveries", (it) => {
         (yield* post("staging-login", { key: loginKey })).session,
         "staging-login set no session",
       );
-      const authorize = (challenge: string, headers: Record<string, string>) =>
-        post("desktop/authorize", { challenge }, headers);
+      const { id: userId } = yield* (yield* apiClient(baseUrl, browser)).GetMe();
+      const authorize = (challenge: string, headers: Record<string, string>, shown = userId) =>
+        post("desktop/authorize", { challenge, userId: shown }, headers);
       const own = { cookie: browser, origin: baseUrl };
       const codeFor = (verifier: string) =>
         Effect.map(
@@ -584,8 +586,10 @@ layer(Target.layer)("staging deliveries", (it) => {
         authorize(s256(verifier), { origin: baseUrl }),
         authorize(s256(verifier), { cookie: browser, origin: "https://example.com" }),
         authorize(s256(verifier), { cookie: browser }),
+        // The page showed an account this browser is no longer signed in as.
+        authorize(s256(verifier), own, UserId.make("someone-else")),
       ]);
-      expect(refusals.map(({ status }) => status)).toEqual([401, 403, 403]);
+      expect(refusals.map(({ status }) => status)).toEqual([401, 403, 403, 409]);
 
       const code = yield* codeFor(verifier);
       const exchanged = yield* post("desktop/token", { code, verifier });

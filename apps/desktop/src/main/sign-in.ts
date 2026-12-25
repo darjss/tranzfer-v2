@@ -112,6 +112,11 @@ export const signIn = Effect.fn("signIn")(function* signIn<A, E>(options: {
   );
   const finish = (result: "cancelled" | "failed" | "signed-in") =>
     Effect.callback<void>((resume) => {
+      // The person may have closed the tab already, and "close" won't come again.
+      if (response.destroyed) {
+        resume(Effect.void);
+        return;
+      }
       response.once("close", () => {
         resume(Effect.void);
       });

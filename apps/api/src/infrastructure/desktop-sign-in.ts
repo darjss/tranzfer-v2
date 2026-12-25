@@ -39,15 +39,16 @@ export const desktopSignIn: BetterAuthPlugin = {
         use: [sensitiveSessionMiddleware],
       },
       async (ctx) => {
+        // Better Auth generated this id, as in Auth.session.
+        const userId = UserId.make(ctx.context.session.user.id);
+        if (userId !== ctx.body.userId) {
+          throw new APIError("CONFLICT", { message: "Signed in as someone else" });
+        }
         const code = Base64Url.encode(crypto.getRandomValues(new Uint8Array(32)));
         await ctx.context.internalAdapter.createVerificationValue({
           expiresAt: new Date(Date.now() + CODE_TTL_MS),
           identifier: await identifier(code),
-          value: Schema.encodeSync(Grant)({
-            challenge: ctx.body.challenge,
-            // Better Auth generated this id, as in Auth.session.
-            userId: UserId.make(ctx.context.session.user.id),
-          }),
+          value: Schema.encodeSync(Grant)({ challenge: ctx.body.challenge, userId }),
         });
         return await ctx.json({ code });
       },

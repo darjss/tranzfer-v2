@@ -104,6 +104,10 @@ export default function SignIn() {
     const fallback = "Google sign-in didn't open. Try again.";
     try {
       const result = await authClient.signIn.social({
+        // Without this, Google signs "Use another account" straight back in.
+        additionalParams: Option.isSome(desktopRequest())
+          ? { prompt: "select_account" }
+          : undefined,
         callbackURL: destination(),
         // A refused or failed Google sign-in keeps the desktop app's request.
         errorCallbackURL: withDesktopRequest("/sign-in"),

@@ -1,5 +1,7 @@
 import * as Schema from "effect/Schema";
 
+import { UserId } from "./auth";
+
 /** 32 random bytes, or a SHA-256 of some, as unpadded base64url. */
 const Bytes32 = Schema.String.check(Schema.isPattern(/^[\w-]{43}$/u));
 
@@ -18,8 +20,12 @@ export const DesktopSignIn = Schema.Struct({
 });
 export type DesktopSignIn = typeof DesktopSignIn.Type;
 
-/** `POST /api/auth/desktop/authorize`, from the confirm page's own origin. */
-export const DesktopAuthorize = Schema.Struct({ challenge: Bytes32 });
+/**
+ * `POST /api/auth/desktop/authorize`, from the confirm page's own origin.
+ * `userId` is the account the page showed. Another tab can change who the
+ * browser is signed in as, and then the answer is 409.
+ */
+export const DesktopAuthorize = Schema.Struct({ challenge: Bytes32, userId: UserId });
 
 /** The one-time code the confirm page hands to the app's listener. */
 export const DesktopCode = Schema.Struct({ code: Bytes32 });
