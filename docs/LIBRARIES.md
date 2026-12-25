@@ -17,7 +17,7 @@ Read `node_modules/effect/AGENTS.md`, then the examples in `node_modules/effect/
 
 Types are the flat `node_modules/effect/dist/*.d.ts` (there is no `dist/dts`); sources are in `node_modules/effect/src`. Subpath modules are `effect/rpc`, `effect/http`, `effect/sql`, `effect/cli`, `effect/observability`, `effect/encoding/Base64Url` and `effect/encoding/Hex`.
 
-Other packages: `@effect/platform-node` in `apps/api`, `@effect/sql-d1` in `packages/db` and `@effect/vitest` for tests, all 4.0.1. `@effect/tsgo` 0.48.1 is the typecheck and language service, set under `plugins` in each `tsconfig.json`; its rules are listed in `node_modules/@effect/tsgo/README.md`.
+Other packages: `@effect/platform-node` in `apps/api`, `@effect/sql-d1` in `packages/db` and `@effect/vitest` for tests, all on the catalog's `effect` version. `@effect/tsgo` 0.48.1 is the typecheck and language service, set under `plugins` in each `tsconfig.json`; its rules are listed in `node_modules/@effect/tsgo/README.md`.
 
 Names that moved since 4.0.0-rc. The old form fails or does not exist.
 
@@ -40,7 +40,7 @@ Names that moved since 4.0.0-rc. The old form fails or does not exist.
 - `TestClock` is `effect/testing/TestClock`, not the root barrel.
 - Class-style definitions take `typeof X` in type helpers. `RpcClient.FromGroup<typeof Api, RpcClientError>` has the RPC names; `FromGroup<Api>` has `keyof` of `never`. One agent reported this as a library bug.
 - `Effect.promise` turns a rejection into a defect, and `Effect.ignore` does not catch defects. Use `Effect.tryPromise` with a handler when the promise can reject.
-- `ConfigProvider.fromEnv` treats an empty string as missing, so `Config.option(Config.String("X"))` is `None` for `X=`. Pass `preserveEmptyStrings: true` to keep it.
+- `ConfigProvider.fromEnv` treats an empty string as missing, so `Config.option(Config.String("X"))` is `None` for `X=`. Pass `preserveEmptyStrings: true` to keep it, as Alchemy's Worker runtime provider does.
 - In `Effect.gen`, write `return yield* new MyError(...)` and make every branch return a value. That satisfies both the `missingReturnYieldStar` check and the `consistent-return` lint.
 - `strictEffectProvide` flags `Effect.provide` outside an entry point. The 19 warnings in `vp check` are entry points and tests. Do not add more.
 - Row defaults such as `createdAt` come from SQL `unixepoch`, which `TestClock` does not move. Pass times from `Clock.currentTimeMillis` when a test compares against them.
@@ -86,7 +86,7 @@ Core is `apps/api/node_modules/alchemy/src`; providers ship as their own package
 - Other resources: `R2/`, `Email/`, `StateStore/` in the Cloudflare package; `@alchemy.run/axiom/src`.
 - Core: `EvalStack.ts` (`evalStack`), `Stack.ts`, `Stage.ts`, `RuntimeContext.ts`, `Auth/` (profiles, credentials, `AuthProvidersLive`), `Cli/commands/`.
 - `@alchemy.run/better-auth` source is in `apps/api/node_modules/@alchemy.run/better-auth/src`.
-- The Cloudflare state store is one Worker per account, `alchemy-state-store`, shared with other projects. Whichever project deploys a newer Alchemy upgrades it, and an older CLI then fails every plan with `StateStoreError ... HTTP 409` while it tries to downgrade the store. Store v8 needs beta.85 or later (`StateStore/Api.ts`, `STATE_STORE_VERSION`).
+- The Cloudflare state store is one Worker per account, `alchemy-state-store`, shared with other projects. Whichever project deploys a newer Alchemy upgrades it, and an older CLI then fails every plan with `runs v9, newer than this Alchemy's v8, so it was left untouched`. Store v9 needs beta.88 or later (`StateStore/Api.ts`, `STATE_STORE_VERSION`).
 
 Credentials. A profile is a file per provider in `~/.alchemy/profiles/<profile>/<provider>.json`, chosen with `--profile` or `ALCHEMY_PROFILE` (default `default`), so every worktree on this box shares it. Providers fall back to environment variables: `CLOUDFLARE_API_TOKEN` with `CLOUDFLARE_ACCOUNT_ID`, and `AXIOM_TOKEN` with `AXIOM_ORG_ID`. CI uses those. Providers resolve credentials when the stack builds, so a provider in `providers` that has none fails every plan. That is why `infra/alchemy.run.ts` adds Axiom only for `production` and `staging`.
 
@@ -97,7 +97,6 @@ State lives in a Cloudflare Secrets Store. A token without Secrets Store access 
 - Read D1 from a script with `Cloudflare.D1.Database.ref("App", { stack, stage })`, `QueryDatabaseLocal` and `evalStack`, as `apps/api/scripts/stage.ts` does. It uses your profile, not `wrangler`.
 - `RuntimeContext.phantom` is `Layer.empty` typed as providing `RuntimeContext`. Use it to discharge that requirement in code that only runs inside the Worker (a limiter call, a secret read). It supplies nothing at runtime. Background work uses `Cloudflare.WorkerExecutionContext` and `execution.waitUntil` (`apps/api/src/index.ts`).
 - `WorkerBridge.ts` installs `Logger.layer([Logger.consolePretty()])` without `mergeWithExisting`, which drops Effect's `tracerLogger`. `infrastructure/telemetry.ts` adds `Logger.tracerLogger` back so log lines reach spans.
-- `ViteBuildChildRunner` sets `disableErrorReporting: true` in beta.81, so a failed Vite build under Alchemy ends as `BundleError: Vite build child exited with code 1:` with nothing after it. Upstream prints the cause from 2026-10-06 (alchemy-run/alchemy#2036), after beta.81. Until you upgrade, reproduce with `vp run --filter @tranzfer/web build` and read its output.
 - A green `vp run build` has passed while the Alchemy deploy build failed (PR 101). The PR preview runs the real deploy build; read it before you merge.
 - Rate-limit `namespaceId` is unique per Cloudflare account and shared by every stage. `bindingLimits` in `apps/api/src/rate-limiter.ts` is the one list of them; a duplicate id fails typecheck.
 - `alchemy state ls`, `cat` and `rm` browse and delete state records without touching cloud resources (https://alchemy.run/cli/inspecting-state). A deploy that failed mid-create left a record that broke the next plan on beta.79; `alchemy state rm tranzfer/<stage>/<Resource>` cleared it.
