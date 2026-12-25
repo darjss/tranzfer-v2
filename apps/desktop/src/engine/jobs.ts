@@ -200,12 +200,14 @@ const make = Effect.gen(function* makeJobs() {
 
   const summary = (job: JobRow): Job => ({
     ...store.totals(job),
+    changes: job.changes,
     folder: job.folder === null ? null : nameOf(job.folder),
     key: job.key,
     kind: job.kind,
     people: job.sender === null ? job.people.map(({ name }) => name) : [job.sender],
     state: stateOf(job),
     title: job.title,
+    version: job.version,
   });
 
   // Newest first. Everything unfinished shows; finished ones only lately.
@@ -234,6 +236,7 @@ const make = Effect.gen(function* makeJobs() {
         // One that lands by itself has its job in a moment.
         taken: taken.has(delivery.id) || lands(delivery),
         title: delivery.title,
+        version: delivery.version,
       })),
     );
     return {

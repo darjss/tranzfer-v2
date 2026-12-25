@@ -1,5 +1,7 @@
 import { constants } from "node:fs";
 import {
+  chmod,
+  copyFile,
   link,
   lstat,
   mkdir,
@@ -102,19 +104,20 @@ export const localName = (name: string, platform: NodeJS.Platform = process.plat
   return DEVICE.test(safe) ? `_${safe}` : safe;
 };
 
-/** `clip.mov`, `clip (2).mov`, cut to a length every disk takes. */
-const numbered = (name: string, copy: number) => {
-  const { ext, name: stem } = parse(name);
-  const kept = Buffer.byteLength(ext) > maxNameBytes / 2 ? "" : ext;
-  const tail = `${copy === 1 ? "" : ` (${copy})`}${kept}`;
-  const letters = Array.from(
-    new Intl.Segmenter().segment(kept === ext ? stem : name),
-    ({ segment }) => segment,
-  );
+/** The name with its tail, cut before the tail to a length every disk takes. */
+const fit = (name: string, tail: string) => {
+  const letters = Array.from(new Intl.Segmenter().segment(name), ({ segment }) => segment);
   while (Buffer.byteLength(letters.join("") + tail) > maxNameBytes) {
     letters.pop();
   }
   return letters.join("") + tail;
+};
+
+/** `clip.mov`, `clip (2).mov`. */
+const numbered = (name: string, copy: number) => {
+  const { ext, name: stem } = parse(name);
+  const kept = Buffer.byteLength(ext) > maxNameBytes / 2 ? "" : ext;
+  return fit(kept === ext ? stem : name, `${copy === 1 ? "" : ` (${copy})`}${kept}`);
 };
 
 // macOS and Windows treat these spellings as one file, and a folder made here
@@ -155,6 +158,41 @@ export const findFolder = async (folder: string, mount: string | null) => {
     throw new Blocked({ file: null, problem: "folderGone" });
   }
   return real;
+};
+
+/**
+ * Makes a new folder in `root` for a version's files, `Wedding (version 2)`, and
+ * puts them in it under the names their sender gave them. Among files that were
+ * there before, a changed clip would be called `clip (2).mov`, and a project
+ * would open the old one.
+ */
+export const inOwnFolder = async <A extends { readonly path: string }>(
+  root: string,
+  files: readonly A[],
+  title: string,
+  version: number,
+) => {
+  const top = files[0]?.path.split("/")[0] ?? "";
+  const shared = files.every(({ path }) => path.startsWith(`${top}/`));
+  // A title may hold what a folder's name may not.
+  const name = (shared ? top : title).replaceAll(/[/\\\p{Cc}\p{Bidi_Control}]/gu, "_");
+  for (let copy = 1; ; copy += 1) {
+    const tail = ` (version ${version})${copy === 1 ? "" : ` (${copy})`}`;
+    const folder = localName(fit(name, tail));
+    try {
+      await mkdir(join(root, folder));
+    } catch (error) {
+      if (isTaken(error)) {
+        continue;
+      }
+      throw error;
+    }
+    await syncFolder(root);
+    return files.map((file) => ({
+      ...file,
+      path: `${folder}/${shared ? file.path.slice(top.length + 1) : file.path}`,
+    }));
+  }
 };
 
 /** An empty folder where files should be is the mount point of a disk that is out. */
@@ -244,6 +282,58 @@ export const writeFully = async (handle: FileHandle, bytes: Uint8Array, at: numb
     );
     written += bytesWritten;
   }
+};
+
+/** A file that was saved before, to copy from. Undefined when it isn't there in that size. */
+export const openSaved = async (path: string, size: number) => {
+  const found = await unlessMissing(lstat(path));
+  // Opening a pipe would wait forever.
+  return found?.isFile() === true && found.size === size ? await openLanded(path) : undefined;
+};
+
+/**
+ * Copies a saved file to `temp` without using room for it: the disk keeps the
+ * bytes once until either file changes. False where the disk can't, and on any
+ * other trouble, which copying byte for byte then names.
+ */
+export const cloneTo = async (saved: string, temp: string) => {
+  await dropPart(temp);
+  try {
+    await copyFile(saved, temp, constants.COPYFILE_EXCL | constants.COPYFILE_FICLONE_FORCE);
+    // It has the old file's mode, and a read-only one couldn't be flushed.
+    await chmod(temp, 0o644);
+    return true;
+  } catch {
+    return false;
+  }
+};
+
+const COPY_CHUNK = 8 * 1024 * 1024;
+
+/** Copies a saved file byte for byte. False when it ended early or can't be read. */
+export const copyInto = async (
+  saved: FileHandle,
+  part: FileHandle,
+  size: number,
+  signal: AbortSignal,
+) => {
+  const chunk = new Uint8Array(COPY_CHUNK);
+  for (let at = 0; at < size;) {
+    signal.throwIfAborted();
+    let read = 0;
+    // Trouble with the old file only means it can't be used.
+    try {
+      ({ bytesRead: read } = await saved.read(chunk, 0, Math.min(COPY_CHUNK, size - at), at));
+    } catch {
+      return false;
+    }
+    if (read === 0) {
+      return false;
+    }
+    await writeFully(part, chunk.subarray(0, read), at);
+    at += read;
+  }
+  return true;
 };
 
 /** Gives `temp` the name `target`, safely on the disk, unless something has it. Never replaces a file. */

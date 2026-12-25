@@ -77,6 +77,27 @@ const migrations = [
      state TEXT NOT NULL DEFAULT 'pending' CHECK (state IN ('pending', 'saved', 'reported')),
      PRIMARY KEY (job, id)
    ) STRICT, WITHOUT ROWID`,
+  // copied marks a part storage filled from another delivery, and reused a file
+  // that was copied from one already here. listed_etag is what the server says
+  // a file must hash to. saved_file is where each saved file went. It outlives
+  // the job, which a person may take off the list before the next version comes.
+  `ALTER TABLE upload_part ADD COLUMN copied INTEGER NOT NULL DEFAULT 0;
+   ALTER TABLE job ADD COLUMN version INTEGER NOT NULL DEFAULT 1;
+   ALTER TABLE job ADD COLUMN changes TEXT;
+   ALTER TABLE download_file ADD COLUMN listed_etag TEXT;
+   ALTER TABLE download_file ADD COLUMN reused INTEGER NOT NULL DEFAULT 0;
+   CREATE TABLE saved_file (
+     account TEXT NOT NULL,
+     path TEXT NOT NULL,
+     size INTEGER NOT NULL,
+     etag TEXT NOT NULL,
+     PRIMARY KEY (account, path)
+   ) STRICT, WITHOUT ROWID;
+   CREATE INDEX saved_file_size ON saved_file (account, size);
+   INSERT OR REPLACE INTO saved_file
+     SELECT job.account, file.target, file.size, file.etag
+     FROM download_file file JOIN job ON job.key = file.job
+     WHERE file.state <> 'pending' AND file.target IS NOT NULL AND file.etag IS NOT NULL`,
   // A folder is a rule for one connection: what is put in it is sent, or what
   // they send lands in it. mount is where its disk was, so a disk that is out
   // is never read as an empty folder. since is the newest delivery the inbox had

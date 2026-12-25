@@ -109,7 +109,7 @@ export class EngineRpc extends RpcGroup.make(
   Rpc.make("ActOnFolder", {
     payload: Schema.Struct({ action: FolderAction, key: Schema.Int }),
   }),
-  // What to do with something a send folder offers. Null means all of it.
+  // What to do with items a send folder offers. Only the ones the person saw.
   Rpc.make("ChooseItem", {
     payload: Schema.Struct({
       choice: FolderChoice,

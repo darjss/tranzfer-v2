@@ -8,7 +8,7 @@ import type { Arrival, Job } from "../shared/transfers";
 
 // What the app says and does outside its window.
 
-const isWorking = JobState.isAnyOf(["Checking", "Finishing", "Moving"]);
+const isWorking = JobState.isAnyOf(["Checking", "Comparing", "Copying", "Finishing", "Moving"]);
 
 /** One line for the tray: a card first, then how much of everything unfinished is confirmed. */
 export const trayWords = (jobs: readonly Job[], card: CardStage) => {
@@ -50,10 +50,11 @@ export const announceArrivals = (
     return;
   }
   const known = new Set(before.flatMap(({ id, ready }) => (ready ? [id] : [])));
-  for (const { filesSaved, id, ready, sender, taken, title } of now) {
+  for (const { filesSaved, id, ready, sender, taken, title, version } of now) {
     // One that is saved by itself is announced as a job.
     if (ready && !taken && filesSaved === 0 && !known.has(id)) {
-      notify(title, `From ${sender}. It's ready to download.`, open);
+      const what = version === 1 ? "From" : `Version ${version} from`;
+      notify(title, `${what} ${sender}. It's ready to download.`, open);
     }
   }
 };

@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { join } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 
@@ -19,14 +19,18 @@ import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
 
 import { FolderKind } from "../shared/folders";
-import { Person, Problem } from "../shared/transfers";
+import { Changes, Person, Problem } from "../shared/transfers";
 import { LocalDatabase } from "./local-database";
 
 const Recipients = Schema.fromJsonString(Schema.Array(Person));
 const encodeRecipients = Schema.encodeSync(Recipients);
+const StoredChanges = Schema.fromJsonString(Changes);
+const encodeChanges = Schema.encodeSync(StoredChanges);
 
 const JobRow = Schema.Struct({
   account: UserId,
+  /** What a download's version changed. */
+  changes: Schema.NullOr(StoredChanges),
   delivery: DeliveryId,
   /** Where a download goes. */
   folder: Schema.NullOr(Schema.String),
@@ -43,6 +47,7 @@ const JobRow = Schema.Struct({
   sender: Schema.NullOr(Schema.String),
   state: Schema.Literals(["active", "cancelling", "done", "paused", "stopped"]),
   title: Schema.String,
+  version: Schema.Int,
 });
 export type JobRow = typeof JobRow.Type;
 
@@ -67,6 +72,8 @@ const DownloadFile = Schema.Struct({
   etag: Schema.NullOr(Schema.String),
   id: TransferId,
   job: Schema.Int,
+  /** What the server says the whole file hashes to. */
+  listed_etag: Schema.NullOr(Schema.String),
   path: Schema.String,
   size: Schema.Int,
   state: Schema.Literals(["pending", "saved", "reported"]),
@@ -127,7 +134,21 @@ const Totals = Schema.Struct({
   confirmed: Schema.Int,
   fileCount: Schema.Int,
   filesDone: Schema.Int,
+  skipped: Schema.Int,
 });
+
+const SavedFile = Schema.Struct({ etag: Schema.String, path: Schema.String });
+
+/**
+ * A small file's ETag is the MD5 of its bytes when it was uploaded, and the MD5
+ * of that MD5 and "-1" when storage copied it. This brings both to the second form.
+ */
+const comparable = (etag: string) => {
+  const bare = etag.replaceAll('"', "");
+  return /^[0-9a-f]{32}$/u.test(bare)
+    ? `${createHash("md5").update(bare, "hex").digest("hex")}-1`
+    : bare;
+};
 
 const Key = Schema.Struct({ key: Schema.Int });
 const Count = Schema.Struct({ count: Schema.Int });
@@ -168,8 +189,8 @@ const make = (db: DatabaseSync) => {
   );
   const insertDownload = all(
     Key,
-    `INSERT INTO job (account, kind, delivery, title, people, sender, folder, mount, state)
-     VALUES (?, 'download', ?, ?, '[]', ?, ?, ?, 'active')
+    `INSERT INTO job (account, kind, delivery, title, people, sender, folder, mount, version, state)
+     VALUES (?, 'download', ?, ?, '[]', ?, ?, ?, ?, 'active')
      ON CONFLICT DO NOTHING RETURNING key`,
   );
   const forgetDone = run(
@@ -177,23 +198,39 @@ const make = (db: DatabaseSync) => {
   );
   const insertArrival = run("INSERT OR IGNORE INTO arrival (account, delivery) VALUES (?, ?)");
   const insertDownloadFile = run(
-    "INSERT INTO download_file (job, id, path, size) VALUES (?, ?, ?, ?)",
+    "INSERT INTO download_file (job, id, path, size, listed_etag) VALUES (?, ?, ?, ?, ?)",
   );
-  const beginBytes = run("UPDATE download_file SET bytes = 0, etag = ? WHERE job = ? AND id = ?");
+  const setChanges = run("UPDATE job SET changes = ? WHERE key = ?");
+  const savedOf = all(
+    SavedFile,
+    "SELECT path, etag FROM saved_file WHERE account = ? AND size = ?",
+  );
+  const rememberSaved = run(
+    `INSERT OR REPLACE INTO saved_file
+     SELECT job.account, file.target, file.size, file.etag
+     FROM download_file file JOIN job ON job.key = file.job WHERE file.job = ? AND file.id = ?`,
+  );
+  const setReused = run(
+    "UPDATE download_file SET bytes = size, etag = listed_etag, reused = 1 WHERE job = ? AND id = ?",
+  );
+  const beginBytes = run(
+    "UPDATE download_file SET bytes = 0, etag = ?, reused = 0 WHERE job = ? AND id = ?",
+  );
   const setBytes = run("UPDATE download_file SET bytes = ? WHERE job = ? AND id = ?");
   const setTemp = run("UPDATE download_file SET temp = ? WHERE job = ? AND id = ?");
   const setTarget = run("UPDATE download_file SET target = ? WHERE job = ? AND id = ?");
   const setSaved = run("UPDATE download_file SET state = 'saved' WHERE job = ? AND id = ?");
   const setReported = run("UPDATE download_file SET state = 'reported' WHERE job = ? AND id = ?");
   const restartDownload = run(
-    "UPDATE download_file SET bytes = 0, etag = NULL, temp = NULL, target = NULL WHERE job = ? AND id = ?",
+    "UPDATE download_file SET bytes = 0, etag = NULL, temp = NULL, target = NULL, reused = 0 WHERE job = ? AND id = ?",
   );
   const downloadTotals = all(
     Totals,
     `SELECT count(*) AS fileCount,
        coalesce(sum(size), 0) AS bytes,
        coalesce(sum(state <> 'pending'), 0) AS filesDone,
-       coalesce(sum(CASE state WHEN 'pending' THEN bytes ELSE size END), 0) AS confirmed
+       coalesce(sum(CASE state WHEN 'pending' THEN bytes ELSE size END), 0) AS confirmed,
+       coalesce(sum(size * reused), 0) AS skipped
      FROM download_file WHERE job = ?`,
   );
   const insertUpload = run(
@@ -208,7 +245,19 @@ const make = (db: DatabaseSync) => {
   const setFileState = run("UPDATE upload_file SET state = ? WHERE job = ? AND id = ?");
   const dropParts = run("DELETE FROM upload_part WHERE job = ? AND file = ?");
   const addPart = run(
-    "INSERT OR REPLACE INTO upload_part (job, file, number, size, etag) VALUES (?, ?, ?, ?, ?)",
+    `INSERT OR REPLACE INTO upload_part (job, file, number, size, etag, copied)
+     VALUES (?, ?, ?, ?, ?, ?)`,
+  );
+  const dropPart = run("DELETE FROM upload_part WHERE job = ? AND file = ? AND number = ?");
+  // Keeps whether it was copied, which storage's list doesn't say.
+  const keepPart = run(
+    `INSERT INTO upload_part (job, file, number, size, etag) VALUES (?, ?, ?, ?, ?)
+     ON CONFLICT DO UPDATE SET size = excluded.size, etag = excluded.etag`,
+  );
+  const partsOf = all(
+    Part,
+    `SELECT number AS partNumber, size, etag FROM upload_part
+     WHERE job = ? AND file = ? ORDER BY number`,
   );
   const totals = all(
     Totals,
@@ -218,7 +267,11 @@ const make = (db: DatabaseSync) => {
        coalesce(sum(CASE state WHEN 'complete' THEN size ELSE (
          SELECT coalesce(sum(part.size), 0) FROM upload_part part
          WHERE part.job = upload_file.job AND part.file = upload_file.id
-       ) END), 0) AS confirmed
+       ) END), 0) AS confirmed,
+       coalesce(sum((
+         SELECT sum(part.size) FROM upload_part part
+         WHERE part.job = upload_file.job AND part.file = upload_file.id AND part.copied = 1
+       )), 0) AS skipped
      FROM upload_file WHERE job = ?`,
   );
 
@@ -299,21 +352,31 @@ const make = (db: DatabaseSync) => {
 
   return {
     /** Undefined when this delivery is already on its way here. A finished one starts anew. */
-    addDownload: (account: UserId, { id, senderName, title }: InboxDelivery, folder: string) =>
+    addDownload: (
+      account: UserId,
+      { id, senderName, title, version }: InboxDelivery,
+      folder: string,
+    ) =>
       atomically(() => {
         forgetDone(account, id);
         insertArrival(account, id);
-        return insertDownload(account, id, title, senderName, folder, null)[0]?.key;
+        return insertDownload(account, id, title, senderName, folder, null, version)[0]?.key;
       }),
-    addDownloads: (job: number, files: readonly InboxFile[]) => {
+    addDownloads: (
+      job: number,
+      files: readonly InboxFile[],
+      changes: typeof Changes.Type | null,
+    ) => {
       atomically(() => {
-        for (const { id, path, size } of files) {
-          insertDownloadFile(job, id, path, size);
+        for (const { etag, id, path, size } of files) {
+          insertDownloadFile(job, id, path, size, etag?.replaceAll('"', "") ?? null);
         }
+        setChanges(changes === null ? null : encodeChanges(changes), job);
       });
     },
-    addPart: ({ id, job }: UploadFile, { etag, partNumber, size }: ListedPart) => {
-      addPart(job, id, partNumber, size, etag);
+    /** `copied`: storage filled it from another delivery, so it wasn't sent. */
+    addPart: ({ id, job }: UploadFile, { etag, partNumber, size }: ListedPart, copied: boolean) => {
+      addPart(job, id, partNumber, size, etag, copied ? 1 : 0);
     },
     /** Stores a send folder. What is in it already waits for a person's choice. */
     addSendFolder: (
@@ -362,10 +425,13 @@ const make = (db: DatabaseSync) => {
     job: (key: number, account: UserId): JobRow | undefined => jobAt(key, account)[0],
     jobs: (account: UserId) => jobsOf(account),
     /** Stores a download nobody asked for. Undefined when this delivery ever was one here. */
-    land: ({ account, mount, path }: FolderRow, { id, senderName, title }: InboxDelivery) =>
+    land: (
+      { account, mount, path }: FolderRow,
+      { id, senderName, title, version }: InboxDelivery,
+    ) =>
       atomically(() => {
         insertArrival(account, id);
-        return insertDownload(account, id, title, senderName, path, mount)[0]?.key;
+        return insertDownload(account, id, title, senderName, path, mount, version)[0]?.key;
       }),
     /** The folder a new delivery lands in by itself, if there is one. */
     landing: (account: UserId, delivery: InboxDelivery): FolderRow | undefined =>
@@ -383,11 +449,7 @@ const make = (db: DatabaseSync) => {
       `SELECT * FROM folder_item WHERE folder = ? AND state IN ('offered', 'waiting')
        ORDER BY state, name`,
     ),
-    parts: all(
-      Part,
-      `SELECT number AS partNumber, size, etag FROM upload_part
-       WHERE job = ? AND file = ? ORDER BY number`,
-    ),
+    parts: partsOf,
     remove: (key: number) => {
       remove(key);
     },
@@ -404,9 +466,14 @@ const make = (db: DatabaseSync) => {
     /** Storage's own list replaces ours. */
     replaceParts: ({ id, job }: UploadFile, parts: readonly ListedPart[]) => {
       atomically(() => {
-        dropParts(job, id);
+        const listed = new Set(parts.map(({ partNumber }) => partNumber));
+        for (const { partNumber } of partsOf(job, id)) {
+          if (!listed.has(partNumber)) {
+            dropPart(job, id, partNumber);
+          }
+        }
         for (const { etag, partNumber, size } of parts) {
-          addPart(job, id, partNumber, size, etag);
+          keepPart(job, id, partNumber, size, etag);
         }
       });
     },
@@ -424,6 +491,13 @@ const make = (db: DatabaseSync) => {
     restartGone: run(
       "UPDATE upload_file SET state = 'uploading', upload_id = NULL WHERE job = ? AND state = 'gone' AND upload_id IS NOT NULL",
     ),
+    /** Where this account's files with the same size and hash were saved. They may have changed since. */
+    savedLike: (account: UserId, { listed_etag: etag, size }: DownloadFile) =>
+      etag === null
+        ? []
+        : savedOf(account, size)
+            .filter((saved) => comparable(saved.etag) === comparable(etag))
+            .map(({ path }) => path),
     /** Marks an item sent and stores its job, both or neither. Undefined when it may not go now. */
     sendItem: (
       { account, connection, person }: FolderRow,
@@ -478,8 +552,15 @@ const make = (db: DatabaseSync) => {
     setReported: ({ id, job }: DownloadFile) => {
       setReported(job, id);
     },
+    /** The unfinished file is a proven copy of one that was already here. */
+    setReused: ({ id, job }: DownloadFile) => {
+      setReused(job, id);
+    },
     setSaved: ({ id, job }: DownloadFile) => {
-      setSaved(job, id);
+      atomically(() => {
+        setSaved(job, id);
+        rememberSaved(job, id);
+      });
     },
     setState: (key: number, state: Exclude<JobRow["state"], "stopped">) => {
       setState(state, null, null, key);
@@ -499,6 +580,7 @@ const make = (db: DatabaseSync) => {
         confirmed: 0,
         fileCount: 0,
         filesDone: 0,
+        skipped: 0,
       },
     uploads: all(UploadFile, "SELECT * FROM upload_file WHERE job = ? ORDER BY path"),
   };

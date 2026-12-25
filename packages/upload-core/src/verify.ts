@@ -31,18 +31,21 @@ const md5Of = async (file: FileSource, start: number, end: number) => {
  * ETag: every byte's MD5 for a single PUT, and for a multipart upload the MD5
  * of its parts' MD5s, then a dash and their count. Undefined when the ETag
  * can't tell, because it has another form or its parts were cut differently.
+ * `onChecked` gets the bytes hashed so far and the MD5 of each part.
  */
 export const matchesObject = async (
   file: FileSource,
   etag: string,
-  onChecked?: (bytes: number) => void,
+  onChecked?: (bytes: number, md5: string) => void,
 ) => {
   const [, md5, parts] = /^"?([0-9a-f]{32})(?:-(\d+))?"?$/u.exec(etag) ?? [];
   if (md5 === undefined) {
     return undefined;
   }
   if (parts === undefined) {
-    return (await md5Of(file, 0, file.size)) === md5;
+    const whole = await md5Of(file, 0, file.size);
+    onChecked?.(file.size, whole);
+    return whole === md5;
   }
   if (Number(parts) !== partCount(file.size)) {
     return undefined;
@@ -57,7 +60,7 @@ export const matchesObject = async (
     const end = Math.min(start + each, file.size);
     const part = await md5Of(file, start, end);
     whole.update(Uint8Array.from(part.match(/../gu) ?? [], (byte) => Number.parseInt(byte, 16)));
-    onChecked?.(end);
+    onChecked?.(end, part);
     return await feed(end);
   };
   return (await feed(0)) === md5;

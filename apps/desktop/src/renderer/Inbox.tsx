@@ -32,6 +32,7 @@ const Row = (props: { arrival: Arrival; send: (intent: Intent) => void }) => {
           from {props.arrival.sender}
         </p>
         <p class={css({ color: "mut", fontFamily: "mono", fontSize: "13" })}>
+          <Show when={props.arrival.version > 1}>version {props.arrival.version} · </Show>
           {files(props.arrival.fileCount)} · {bytes(props.arrival.bytes)}
           <Show when={props.arrival.expiresAt}>{(at) => <> · until {until(at())}</>}</Show>
           <Show when={received()}> · received</Show>
