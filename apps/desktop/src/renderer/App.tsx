@@ -93,11 +93,7 @@ const SignedIn = (props: {
       </p>
     </Show>
     <Send draft={props.snapshot.draft} dragging={props.dragging} send={props.send} />
-    <Jobs
-      jobs={props.snapshot.jobs}
-      limits={props.snapshot.pace?.limits ?? null}
-      send={props.send}
-    />
+    <Jobs jobs={props.snapshot.jobs} send={props.send} />
     <Card desk={props.snapshot.cards} send={props.send} />
     <Inbox inbox={props.snapshot.inbox} send={props.send} />
     <Show when={props.snapshot.pace}>

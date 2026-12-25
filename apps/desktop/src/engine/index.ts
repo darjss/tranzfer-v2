@@ -132,7 +132,7 @@ const Handlers = EngineRpc.toLayer(
           uploads.send(paths, people, retentionDays, neededBy),
           Option.match({ onNone: () => Effect.void, onSome: jobs.start }),
         ),
-      SetLimits: ({ limits }) => jobs.setLimits(limits),
+      SetLimits: ({ change }) => jobs.setLimits(change),
       SetNeededBy: ({ at, key }) => jobs.setNeededBy(key, at),
       SetOvernight: ({ on }) => jobs.setOvernight(on),
       SignOut: ({ session }) =>

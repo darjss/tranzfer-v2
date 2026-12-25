@@ -114,7 +114,9 @@ const Form = (props: { draft: typeof Draft.cases.Ready.Type; send: (intent: Inte
             setNeededBy(at);
           }}
         />
-        <p class={quiet}>{promiseWords(props.draft.arrival, neededBy())}</p>
+        <p class={css({ color: "mut", mt: "1", textStyle: "sm" })}>
+          {promiseWords(props.draft.arrival, neededBy())}
+        </p>
       </div>
       <p class={css({ color: "mut", mt: "2", textStyle: "sm" })}>
         {chosen().length > 0

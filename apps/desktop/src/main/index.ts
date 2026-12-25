@@ -65,7 +65,7 @@ const Intents = Layer.effectDiscard(
       Reveal: ({ key }) => transfers.reveal(key),
       Send: ({ neededBy, people, retentionDays }) =>
         transfers.send(people, retentionDays, neededBy),
-      SetLimits: ({ limits }) => transfers.setLimits(limits),
+      SetLimits: ({ change }) => transfers.setLimits(change),
       SetNeededBy: ({ at, key }) => transfers.setNeededBy(key, at),
       SetOvernight: ({ on }) => transfers.setOvernight(on),
       SetStartAtLogin: ({ enabled }) =>

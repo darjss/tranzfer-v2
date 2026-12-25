@@ -2,7 +2,7 @@ import { ConnectionId, DeliveryId, RetentionDays } from "@tranzfer/contracts";
 import * as Schema from "effect/Schema";
 
 import { CardDesk, DriveCount } from "./cards";
-import { Limits, Pace } from "./pace";
+import { LimitChange, Pace } from "./pace";
 import { Arrival, Draft, Job, JobAction } from "./transfers";
 
 /** Why the app is signed out, when it isn't simply that nobody signed in. */
@@ -88,7 +88,7 @@ export const Intent = Schema.TaggedUnion({
     people: Schema.Array(ConnectionId),
     retentionDays: RetentionDays,
   },
-  SetLimits: { limits: Limits },
+  SetLimits: { change: LimitChange },
   SetNeededBy: { at: Schema.NullOr(Schema.Int), key: Schema.Int },
   SetOvernight: { on: Schema.Boolean },
   SetStartAtLogin: { enabled: Schema.Boolean },

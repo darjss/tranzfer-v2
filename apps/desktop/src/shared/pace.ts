@@ -20,6 +20,18 @@ export const Limits = Schema.Struct({
 });
 export type Limits = typeof Limits.Type;
 
+/** Only what somebody changed. The window is half a second behind, and two quick changes both count. */
+export const LimitChange = Schema.Struct({
+  hours: Schema.optionalKey(
+    Schema.NullOr(
+      Schema.Struct({ from: Schema.optionalKey(Minute), to: Schema.optionalKey(Minute) }),
+    ),
+  ),
+  receiveMbps: Schema.optionalKey(Limits.fields.receiveMbps),
+  sendMbps: Schema.optionalKey(Limits.fields.sendMbps),
+});
+export type LimitChange = typeof LimitChange.Type;
+
 export const Pace = Schema.Struct({
   limits: Limits,
   /** Awake and without limits until nothing is left to do. It ends by itself. */

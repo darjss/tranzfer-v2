@@ -1,7 +1,6 @@
 import { createSignal, For, Show } from "solid-js";
 import { css } from "styled-system/css";
 
-import type { Limits } from "../shared/pace";
 import { Intent } from "../shared/snapshot";
 import { JobState } from "../shared/transfers";
 import type { Job, JobAction } from "../shared/transfers";
@@ -44,7 +43,7 @@ const Bar = (props: { job: Job }) => {
 };
 
 /** Whether it will be done in time, and what helps when it won't. */
-const Deadline = (props: { job: Job; limits: Limits | null; send: (intent: Intent) => void }) => (
+const Deadline = (props: { job: Job; send: (intent: Intent) => void }) => (
   <Show when={neededWords(props.job)}>
     {(words) => (
       <>
@@ -76,10 +75,8 @@ const Deadline = (props: { job: Job; limits: Limits | null; send: (intent: Inten
                 onClick={() => {
                   if (way().how === "first") {
                     props.send(Intent.cases.Act.make({ action: "first", key: props.job.key }));
-                  } else if (props.limits !== null) {
-                    props.send(
-                      Intent.cases.SetLimits.make({ limits: { ...props.limits, sendMbps: null } }),
-                    );
+                  } else {
+                    props.send(Intent.cases.SetLimits.make({ change: { sendMbps: null } }));
                   }
                 }}
               >
@@ -93,7 +90,7 @@ const Deadline = (props: { job: Job; limits: Limits | null; send: (intent: Inten
   </Show>
 );
 
-const Row = (props: { job: Job; limits: Limits | null; send: (intent: Intent) => void }) => {
+const Row = (props: { job: Job; send: (intent: Intent) => void }) => {
   const [confirming, setConfirming] = createSignal(false);
   const [timing, setTiming] = createSignal(false);
   const act = (action: JobAction) => {
@@ -132,7 +129,7 @@ const Row = (props: { job: Job; limits: Limits | null; send: (intent: Intent) =>
       >
         {stateWords(props.job)}
       </p>
-      <Deadline job={props.job} limits={props.limits} send={props.send} />
+      <Deadline job={props.job} send={props.send} />
       <Show when={timing()}>
         <div class={css({ mt: "3" })}>
           <NeededBy
@@ -263,11 +260,7 @@ const Row = (props: { job: Job; limits: Limits | null; send: (intent: Intent) =>
 };
 
 /** Every delivery on its way, newest first. */
-export const Jobs = (props: {
-  jobs: readonly Job[];
-  limits: Limits | null;
-  send: (intent: Intent) => void;
-}) => (
+export const Jobs = (props: { jobs: readonly Job[]; send: (intent: Intent) => void }) => (
   <Show when={props.jobs.length > 0}>
     <section aria-labelledby="jobs-title" class={css({ mt: "6" })}>
       <h2 class={css({ fontSize: "17", fontWeight: "semibold" })} id="jobs-title">
@@ -276,7 +269,7 @@ export const Jobs = (props: {
       <ul class={css({ display: "grid", gap: "2.5", listStyle: "none", mt: "3" })}>
         {/* Every snapshot brings new objects, so rows are kept by key. */}
         <For each={props.jobs} keyed={(job) => job.key}>
-          {(job) => <Row job={job()} limits={props.limits} send={props.send} />}
+          {(job) => <Row job={job()} send={props.send} />}
         </For>
       </ul>
     </section>

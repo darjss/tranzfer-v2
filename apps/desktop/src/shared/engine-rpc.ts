@@ -10,7 +10,7 @@ import * as Rpc from "effect/rpc/Rpc";
 import * as RpcGroup from "effect/rpc/RpcGroup";
 
 import { CardReport, DriveCount } from "./cards";
-import { Limits } from "./pace";
+import { LimitChange } from "./pace";
 import { CannotSend, EngineStatus, JobAction, Person, Picked } from "./transfers";
 
 /** The server turned the one-time code down. */
@@ -88,7 +88,7 @@ export class EngineRpc extends RpcGroup.make(
   }),
   Rpc.make("Act", { payload: Schema.Struct({ action: JobAction, key: Schema.Int }) }),
   // Both hold at once, for what is moving too, and outlive this process.
-  Rpc.make("SetLimits", { payload: Schema.Struct({ limits: Limits }) }),
+  Rpc.make("SetLimits", { payload: Schema.Struct({ change: LimitChange }) }),
   Rpc.make("SetOvernight", { payload: Schema.Struct({ on: Schema.Boolean }) }),
   // Null when it no longer matters when an upload is done.
   Rpc.make("SetNeededBy", {

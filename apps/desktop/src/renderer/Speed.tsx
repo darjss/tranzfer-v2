@@ -2,15 +2,13 @@ import { Show } from "solid-js";
 import { css } from "styled-system/css";
 
 import { FASTEST, SLOWEST } from "../shared/pace";
-import type { Limits, Pace } from "../shared/pace";
+import type { LimitChange, Limits, Pace } from "../shared/pace";
 import { Intent } from "../shared/snapshot";
 import { limitWords } from "./words";
 
 const quiet = css({ color: "mut", textStyle: "sm" });
 const line = css({ alignItems: "center", display: "flex", gap: "2", mt: "2", textStyle: "sm" });
 const field = css({ bg: "panel", borderRadius: "lg", px: "2", py: "1", shadow: "ring" });
-
-const OFFICE = { from: 9 * 60, to: 18 * 60 };
 
 const clock = (minute: number) =>
   `${String(Math.floor(minute / 60)).padStart(2, "0")}:${String(minute % 60).padStart(2, "0")}`;
@@ -61,8 +59,8 @@ const Time = (props: { label: string; minute: number; onChange: (minute: number)
 );
 
 const LimitForm = (props: { limits: Limits; send: (intent: Intent) => void }) => {
-  const change = (part: Partial<Limits>) => {
-    props.send(Intent.cases.SetLimits.make({ limits: { ...props.limits, ...part } }));
+  const change = (part: LimitChange) => {
+    props.send(Intent.cases.SetLimits.make({ change: part }));
   };
   return (
     <details class={css({ mt: "3" })}>
@@ -88,7 +86,7 @@ const LimitForm = (props: { limits: Limits; send: (intent: Intent) => void }) =>
           checked={props.limits.hours !== null}
           class={css({ accentColor: "blue" })}
           onChange={(event) => {
-            change({ hours: event.currentTarget.checked ? OFFICE : null });
+            change({ hours: event.currentTarget.checked ? {} : null });
           }}
           type="checkbox"
         />
@@ -102,7 +100,7 @@ const LimitForm = (props: { limits: Limits; send: (intent: Intent) => void }) =>
               label="Limit from"
               minute={hours().from}
               onChange={(from) => {
-                change({ hours: { ...hours(), from } });
+                change({ hours: { from } });
               }}
             />
             to
@@ -110,7 +108,7 @@ const LimitForm = (props: { limits: Limits; send: (intent: Intent) => void }) =>
               label="Limit until"
               minute={hours().to}
               onChange={(to) => {
-                change({ hours: { ...hours(), to } });
+                change({ hours: { to } });
               }}
             />
           </div>

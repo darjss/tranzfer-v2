@@ -11,7 +11,7 @@ import * as Result from "effect/Result";
 import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
 
-import type { Limits } from "../shared/pace";
+import type { LimitChange } from "../shared/pace";
 import { JobState } from "../shared/transfers";
 import type { EngineStatus, Job, JobAction, Problem, Way } from "../shared/transfers";
 import { Downloads } from "./downloads";
@@ -233,10 +233,23 @@ const make = Effect.gen(function* makeJobs() {
     }
   };
 
-  const queued = (job: JobRow): Queued => {
-    const { bytes, confirmed } = store.totals(job);
-    return { key: job.key, kind: job.kind, left: bytes - confirmed, rank: job.rank };
+  // Adding up a job reads all its parts, so a report does it once.
+  const added = (job: JobRow) => {
+    const totals = store.totals(job);
+    const queued: Queued = {
+      key: job.key,
+      kind: job.kind,
+      left: totals.bytes - totals.confirmed,
+      rank: job.rank,
+    };
+    return { job, queued, totals };
   };
+
+  /** Jobs that are paused or stuck take nobody's turn. */
+  const queueOf = (jobs: readonly ReturnType<typeof added>[]) =>
+    jobs.flatMap(({ job, queued }) =>
+      job.state === "active" && !JobState.guards.Stopped(live.state(job.key)) ? [queued] : [],
+    );
 
   /** The bytes that go through before a job is done: its own and those of others on the way. */
   const workFor = (job: Queued, queue: readonly Queued[]) => {
@@ -267,17 +280,19 @@ const make = Effect.gen(function* makeJobs() {
     ];
   };
 
-  const summary = (job: JobRow, queue: readonly Queued[]): Job => {
+  const summary = (
+    { job, queued, totals }: ReturnType<typeof added>,
+    queue: readonly Queued[],
+  ): Job => {
     const over = job.state === "done" || job.state === "cancelling";
-    const own = queued(job);
-    const work = workFor(own, queue);
+    const work = workFor(queued, queue);
     const arrival = over ? null : pace.arrival(job.kind, work);
     const late = over ? job.late === 1 : isLate(job, arrival);
     if (late !== (job.late === 1)) {
       store.setLate(job.key, late);
     }
     return {
-      ...store.totals(job),
+      ...totals,
       arrival,
       folder: job.folder === null ? null : nameOf(job.folder),
       key: job.key,
@@ -289,7 +304,7 @@ const make = Effect.gen(function* makeJobs() {
       title: job.title,
       ways:
         arrival !== null && job.needed_by !== null && arrival > job.needed_by
-          ? waysFor(own, work, arrival)
+          ? waysFor(queued, work, arrival)
           : [],
     };
   };
@@ -306,9 +321,10 @@ const make = Effect.gen(function* makeJobs() {
     ) {
       pace.setOvernight(false);
     }
-    const queue = rows.filter(({ state }) => state === "active").map(queued);
     let done = 0;
     const listed = rows.filter((job) => job.state !== "done" || (done += 1) <= LISTED_DONE);
+    const counted = listed.map(added);
+    const queue = queueOf(counted);
     // A delivery that is a job here has its own row already.
     const taken = new Set(
       listed.flatMap(({ delivery, kind }) => (kind === "download" ? [delivery] : [])),
@@ -330,7 +346,7 @@ const make = Effect.gen(function* makeJobs() {
     );
     return {
       inbox: Option.getOrNull(waiting),
-      jobs: listed.map((job) => summary(job, queue)),
+      jobs: counted.map((job) => summary(job, queue)),
       pace: pace.settings(),
       signedIn: Option.isSome(principal),
     } satisfies EngineStatus;
@@ -391,15 +407,15 @@ const make = Effect.gen(function* makeJobs() {
         onNone: () => [],
         onSome: ({ id }) => store.jobs(id),
       });
-      const queue = jobs.filter(({ state }) => state === "active").map(queued);
+      const queue = queueOf(jobs.filter(({ state }) => state === "active").map(added));
       return pace.arrival(
         "upload",
         workFor({ key: 0, kind: "upload", left: bytes, rank: 0 }, queue),
       );
     }),
-    setLimits: (limits: Limits) =>
+    setLimits: (change: LimitChange) =>
       Effect.sync(() => {
-        pace.setLimits(limits);
+        pace.setLimits(change);
         live.changed();
       }),
     setNeededBy: (key: number, at: number | null) =>

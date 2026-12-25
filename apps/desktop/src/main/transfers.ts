@@ -15,7 +15,7 @@ import type { RpcClientError } from "effect/rpc/RpcClientError";
 import { DROPPED } from "../shared/channels";
 import { Account } from "../shared/snapshot";
 import { Draft } from "../shared/transfers";
-import type { Limits } from "../shared/pace";
+import type { LimitChange } from "../shared/pace";
 import type { EngineStatus, JobAction } from "../shared/transfers";
 import { AccountHolder } from "./account";
 import { Engine } from "./engine";
@@ -55,7 +55,7 @@ export class Transfers extends Context.Service<
       retentionDays: RetentionDays,
       neededBy: number | null,
     ) => Effect.Effect<void>;
-    readonly setLimits: (limits: Limits) => Effect.Effect<void>;
+    readonly setLimits: (change: LimitChange) => Effect.Effect<void>;
     readonly setNeededBy: (key: number, at: number | null) => Effect.Effect<void>;
     readonly setOvernight: (on: boolean) => Effect.Effect<void>;
     /** Looks again now. `fresh` also replaces connections that may be dead. */
@@ -223,7 +223,7 @@ export class Transfers extends Context.Service<
                 Effect.catch(() => settle(draft)),
               );
           }),
-        setLimits: (limits) => tell((client) => client.SetLimits({ limits })),
+        setLimits: (change) => tell((client) => client.SetLimits({ change })),
         setNeededBy: (key, at) => tell((client) => client.SetNeededBy({ at, key })),
         setOvernight: (on) => tell((client) => client.SetOvernight({ on })),
         wake,

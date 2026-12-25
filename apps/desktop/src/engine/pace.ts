@@ -3,7 +3,7 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
 
-import type { Hours, Limits, Pace as Settings } from "../shared/pace";
+import type { Hours, LimitChange, Pace as Settings } from "../shared/pace";
 import type { Job } from "../shared/transfers";
 import { JobStore } from "./job-store";
 import { laneOf } from "./lane";
@@ -17,6 +17,7 @@ const STREAM_BYTES_PER_SECOND = 1_000_000;
 /** Files at once for the whole engine, one connection each, as the web saves a folder. */
 const RECEIVE_STREAMS = 3;
 
+const OFFICE_HOURS: Hours = { from: 9 * 60, to: 18 * 60 };
 const BYTES_PER_MBIT = 125_000;
 const REMEMBERED_FOR_MS = 7 * 86_400_000;
 /** Two a day. Past two months a time of day means nothing. */
@@ -158,8 +159,14 @@ const make = Effect.gen(function* makePace() {
       const { limits, overnight } = settings;
       return !overnight && (kind === "upload" ? limits.sendMbps : limits.receiveMbps) !== null;
     },
-    setLimits: (limits: Limits) => {
-      const { hours, receiveMbps, sendMbps } = limits;
+    setLimits: (change: LimitChange) => {
+      const { hours: before } = settings.limits;
+      const hours =
+        change.hours === undefined
+          ? before
+          : change.hours && { ...OFFICE_HOURS, ...before, ...change.hours };
+      const limits = { ...settings.limits, ...change, hours };
+      const { receiveMbps, sendMbps } = limits;
       writeLimits.run(hours?.from ?? null, hours?.to ?? null, receiveMbps, sendMbps);
       settings = { ...settings, limits };
       changed();
