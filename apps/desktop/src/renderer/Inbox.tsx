@@ -59,26 +59,29 @@ const Row = (props: { arrival: Arrival; send: (intent: Intent) => void }) => {
 export const Inbox = (props: {
   inbox: readonly Arrival[] | null;
   send: (intent: Intent) => void;
-}) => (
-  <section aria-labelledby="inbox-title" class={css({ mt: "6" })}>
-    <h2 class={css({ fontSize: "17", fontWeight: "semibold" })} id="inbox-title">
-      Inbox
-    </h2>
-    <Show
-      when={props.inbox !== null && props.inbox.length > 0}
-      fallback={
-        <p class={css({ color: "mut", mt: "1", textStyle: "sm" })}>
-          {props.inbox === null
-            ? "Looking for deliveries…"
-            : "Files your people send you land here."}
-        </p>
-      }
-    >
-      <ul class={css({ display: "grid", gap: "2.5", listStyle: "none", mt: "3" })}>
-        <For each={props.inbox ?? []} keyed={(arrival) => arrival.id}>
-          {(arrival) => <Row arrival={arrival()} send={props.send} />}
-        </For>
-      </ul>
-    </Show>
-  </section>
-);
+}) => {
+  const waiting = () => (props.inbox ?? []).filter(({ taken }) => !taken);
+  return (
+    <section aria-labelledby="inbox-title" class={css({ mt: "6" })}>
+      <h2 class={css({ fontSize: "17", fontWeight: "semibold" })} id="inbox-title">
+        Inbox
+      </h2>
+      <Show
+        when={waiting().length > 0}
+        fallback={
+          <p class={css({ color: "mut", mt: "1", textStyle: "sm" })}>
+            {props.inbox === null
+              ? "Looking for deliveries…"
+              : "Files your people send you land here."}
+          </p>
+        }
+      >
+        <ul class={css({ display: "grid", gap: "2.5", listStyle: "none", mt: "3" })}>
+          <For each={waiting()} keyed={(arrival) => arrival.id}>
+            {(arrival) => <Row arrival={arrival()} send={props.send} />}
+          </For>
+        </ul>
+      </Show>
+    </section>
+  );
+};

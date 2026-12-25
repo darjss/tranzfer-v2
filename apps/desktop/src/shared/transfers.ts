@@ -88,6 +88,8 @@ export const Arrival = Schema.Struct({
   /** False while its sender is still uploading. */
   ready: Schema.Boolean,
   sender: Schema.String,
+  /** It has a job here, which is its row. */
+  taken: Schema.Boolean,
   title: Schema.String,
 });
 export type Arrival = typeof Arrival.Type;

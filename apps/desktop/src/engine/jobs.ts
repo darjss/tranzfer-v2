@@ -213,22 +213,18 @@ const make = Effect.gen(function* makeJobs() {
       listed.flatMap(({ delivery, kind }) => (kind === "download" ? [delivery] : [])),
     );
     const waiting = Option.map(yield* inbox.latest, (deliveries) =>
-      deliveries.flatMap(
-        ({ expiresAt, fileCount, filesSaved, id, senderName, status: at, title, totalBytes }) =>
-          taken.has(id)
-            ? []
-            : [
-                {
-                  bytes: totalBytes,
-                  expiresAt: expiresAt === null ? null : expiresAt.getTime(),
-                  fileCount,
-                  filesSaved,
-                  id,
-                  ready: at === "ready",
-                  sender: senderName,
-                  title,
-                },
-              ],
+      deliveries.map(
+        ({ expiresAt, fileCount, filesSaved, id, senderName, status: at, title, totalBytes }) => ({
+          bytes: totalBytes,
+          expiresAt: expiresAt === null ? null : expiresAt.getTime(),
+          fileCount,
+          filesSaved,
+          id,
+          ready: at === "ready",
+          sender: senderName,
+          taken: taken.has(id),
+          title,
+        }),
       ),
     );
     return {

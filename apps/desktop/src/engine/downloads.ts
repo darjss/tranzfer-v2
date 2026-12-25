@@ -121,16 +121,23 @@ const make = Effect.gen(function* makeDownloads() {
       // Bytes as stored: a compressed body would not match its ranges.
       const headers = new Headers({ "accept-encoding": "identity" });
       if (from > 0 && file.etag !== null) {
-        headers.set("if-range", `"${file.etag}"`);
+        headers.set("if-match", `"${file.etag}"`);
         headers.set("range", `bytes=${from}-`);
       }
       const response = await fetch(signed.url, { headers, signal });
       beat();
       const etag = response.headers.get("etag")?.replaceAll('"', "") ?? "";
+      if (response.status === 412 || (response.status === 206 && etag !== file.etag)) {
+        // Storage no longer has the object these bytes came from.
+        await response.body?.cancel();
+        at = 0;
+        safe = 0;
+        store.beginBytes(file, etag);
+        throw new Stalled({ reason: "busy" });
+      }
       const expected =
         response.status === 206
-          ? response.headers.get("content-range") ===
-              `bytes ${from}-${file.size - 1}/${file.size}` && etag === file.etag
+          ? response.headers.get("content-range") === `bytes ${from}-${file.size - 1}/${file.size}`
           : response.headers.get("content-length") === String(file.size);
       const served = response.status === 200 || response.status === 206;
       if (!served || !expected) {
@@ -139,8 +146,7 @@ const make = Effect.gen(function* makeDownloads() {
       }
       await onDisk(file.path, async () => {
         if (response.status === 200) {
-          // The whole object, because this is the first request or because
-          // storage no longer has the one these bytes came from.
+          // The whole object, from its start.
           store.beginBytes(file, etag);
           await handle.truncate(0);
           at = 0;

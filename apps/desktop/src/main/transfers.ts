@@ -186,19 +186,26 @@ export class Transfers extends Context.Service<
             if (draft === null || !Draft.guards.Ready(draft) || draft.sending) {
               return;
             }
-            yield* view.update({ draft: { ...draft, sending: true } });
-            const people = (draft.people ?? []).filter(({ id }) => chosen.includes(id));
             const paths = yield* Ref.get(picked);
+            const sending = { ...draft, sending: true };
+            yield* view.update({ draft: sending });
+            // Other files may be dropped while this one is on its way to the
+            // engine. The form is theirs from then on.
+            const settle = (next: Draft | null) =>
+              Effect.flatMap(view.get, (now) =>
+                now.draft === sending ? view.update({ draft: next }) : Effect.void,
+              );
+            const people = (draft.people ?? []).filter(({ id }) => chosen.includes(id));
             yield* engine
               .call((client) => client.Send({ paths, people, retentionDays }))
               .pipe(
-                Effect.andThen(view.update({ draft: null })),
+                Effect.andThen(settle(null)),
                 Effect.catchTag("CannotSend", ({ reason }) =>
-                  view.update({ draft: Draft.cases.Refused.make({ reason }) }),
+                  settle(Draft.cases.Refused.make({ reason })),
                 ),
                 // The engine died before it answered. The list shows whether
                 // it had stored the job; sending again is the person's call.
-                Effect.catch(() => view.update({ draft })),
+                Effect.catch(() => settle(draft)),
               );
           }),
         wake,

@@ -310,17 +310,17 @@ layer(Target.layer)("staging deliveries", (it) => {
         );
 
         // The desktop app continues a file with a Range, which must hold only
-        // for the object it started with.
+        // for the object it started with. R2 ignores If-Range, so If-Match it is.
         const bigUrl = yield* required(
           shared.files.find(({ path }) => path === "Ep31/cam/big.bin")?.url,
           "the link is missing the big file",
         );
         const from = bigSize - 5;
-        const tail = (ifRange: string) =>
+        const tail = (ifMatch: string) =>
           Effect.promise(
             async () =>
               await send("GET", bigUrl, undefined, undefined, {
-                "if-range": ifRange,
+                "if-match": ifMatch,
                 range: `bytes=${from}-`,
               }),
           );
@@ -331,8 +331,7 @@ layer(Target.layer)("staging deliveries", (it) => {
         expect(rest.headers.get("etag")).toBe(bigEtag);
         expect(rest.body).toHaveLength(5);
         const other = yield* tail(`"${"0".repeat(32)}"`);
-        expect(other.status).toBe(200);
-        expect(other.body).toHaveLength(bigSize);
+        expect(other.status).toBe(412);
 
         const tampered = LinkToken.make(`${token.split(".")[0]}.${"A".repeat(43)}`);
         const badLink = yield* Effect.flip(anon.OpenLink({ token: tampered }));
