@@ -231,6 +231,8 @@ const make = Effect.gen(function* makeFolders() {
         return;
       }
       if (over) {
+        // Someone edited it. How long it rested before says nothing about that.
+        forget(item);
         store.setItemState(item.key, "offered");
         live.changed();
       } else {
