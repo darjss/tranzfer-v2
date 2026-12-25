@@ -58,13 +58,13 @@ export class Transfers extends Context.Service<
     /** Asks for a folder and saves the delivery into it. */
     readonly download: (delivery: DeliveryId) => Effect.Effect<void>;
     readonly dropDraft: Effect.Effect<void>;
-    /** Asks which file the project means by `stored`. */
-    readonly locateFile: (stored: string) => Effect.Effect<void>;
+    /** Asks which file a missing one is. */
+    readonly locateFile: (key: string) => Effect.Effect<void>;
     /** Asks for a folder and searches it for what the project misses. */
     readonly locateInFolder: Effect.Effect<void>;
     readonly reveal: (key: number) => Effect.Effect<void>;
     readonly send: (intent: typeof Intent.cases.Send.Type) => Effect.Effect<void>;
-    readonly useCandidate: (stored: string, path: string) => Effect.Effect<void>;
+    readonly useCandidate: (key: string, path: string) => Effect.Effect<void>;
     /** Looks again now. `fresh` also replaces connections that may be dead. */
     readonly wake: (fresh: boolean) => Effect.Effect<void>;
   }
@@ -184,15 +184,15 @@ export class Transfers extends Context.Service<
           const { help, paths } = yield* Ref.get(picked);
           yield* FiberHandle.run(reading, read(paths, change(help), null));
         });
-      const useFile = (stored: string, path: string) =>
+      const useFile = (key: string, path: string) =>
         readAgain(({ chosen, lookIn }) => ({
-          chosen: [...chosen.filter((choice) => choice.stored !== stored), { path, stored }],
+          chosen: [...chosen.filter((choice) => choice.key !== key), { key, path }],
           lookIn,
         }));
-      const missing = (stored: string) =>
+      const missing = (key: string) =>
         Effect.map(view.get, ({ draft }) =>
           draft !== null && Draft.guards.Ready(draft)
-            ? draft.project?.missing.find((file) => file.stored === stored)
+            ? draft.project?.missing.find((file) => file.key === key)
             : undefined,
         );
       const pick = (paths: readonly string[]) =>
@@ -249,9 +249,9 @@ export class Transfers extends Context.Service<
             }
           }),
         dropDraft: Effect.andThen(FiberHandle.clear(reading), view.update({ draft: null })),
-        locateFile: (stored) =>
+        locateFile: (key) =>
           Effect.gen(function* locateFile() {
-            const file = yield* missing(stored);
+            const file = yield* missing(key);
             if (file === undefined) {
               return;
             }
@@ -263,7 +263,7 @@ export class Transfers extends Context.Service<
               title: `Where is ${file.name}?`,
             });
             if (path !== undefined) {
-              yield* useFile(stored, path);
+              yield* useFile(key, path);
             }
           }),
         locateInFolder: Effect.gen(function* locateInFolder() {
@@ -337,9 +337,9 @@ export class Transfers extends Context.Service<
               );
           }),
         // The window can only name a file it was shown.
-        useCandidate: (stored, path) =>
-          Effect.flatMap(missing(stored), (file) =>
-            file?.candidates.includes(path) === true ? useFile(stored, path) : Effect.void,
+        useCandidate: (key, path) =>
+          Effect.flatMap(missing(key), (file) =>
+            file?.candidates.includes(path) === true ? useFile(key, path) : Effect.void,
           ),
         wake,
       });

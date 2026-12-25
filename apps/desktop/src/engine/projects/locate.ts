@@ -57,6 +57,13 @@ export const nameOf = (stored: string) =>
   parseStoredPath(stored)?.parts.at(-1) ?? stored.split(/[\\/]/u).at(-1) ?? "";
 
 /**
+ * Names a stored file among those of several projects. A relative path means
+ * another file in another folder.
+ */
+export const keyOf = (folder: string, stored: string) =>
+  parseStoredPath(stored) === undefined ? `${folder}\n${stored}` : stored;
+
+/**
  * Finds one stored file, trying the surest place first and stopping at a hit.
  * `lookIn` are folders the person pointed at, where the name alone will do.
  */

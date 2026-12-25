@@ -5,7 +5,7 @@ import * as Effect from "effect/Effect";
 
 import type { ProjectHelp, ScanProgress } from "../../shared/projects";
 import { openDisk } from "./disk";
-import { companions, locate } from "./locate";
+import { companions, keyOf, locate } from "./locate";
 import { readPremiere } from "./premiere";
 import type { Reference } from "./premiere";
 import { UnreadableProject } from "./unreadable-project";
@@ -83,7 +83,8 @@ export const readProject = Effect.fn("Projects.read")(function* readProject(
     references,
     (reference) =>
       Effect.promise(async () => {
-        const choice = chosen.find(({ stored }) => stored === reference.stored);
+        const wanted = keyOf(disk.folder, reference.stored);
+        const choice = chosen.find(({ key }) => key === wanted);
         const byHand = choice === undefined ? undefined : await disk.look(choice.path);
         const place =
           byHand === undefined

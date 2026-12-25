@@ -294,7 +294,9 @@ const collector = () => {
           text: copied(leaf.text),
         });
       }
-      const known = object === "Media" && mediaPaths.has(leaf.name);
+      const known =
+        (object === "Media" && mediaPaths.has(leaf.name)) ||
+        (object === "VideoStream" && leaf.name === "InputLUTFileName");
       if (!known && !ownPaths.test(leaf.name) && fullPath.test(leaf.text)) {
         extra("unrecognised", leaf.text);
       }
@@ -329,7 +331,9 @@ const collector = () => {
           if (frames !== undefined) {
             reference.frames = Math.max(frames, reference.frames ?? 0);
           }
-          if (lut !== undefined && lut !== "") {
+          if (lut !== undefined && parseStoredPath(lut) !== undefined) {
+            refer(lut, "", "lut");
+          } else if (lut !== undefined && lut !== "") {
             extra("lut", lut);
           }
         }

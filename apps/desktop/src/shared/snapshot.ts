@@ -71,8 +71,8 @@ export const Intent = Schema.TaggedUnion({
   /** Asks where to save it first. */
   Download: { delivery: DeliveryId },
   DropDraft: {},
-  /** Asks for the file a project calls `stored`. */
-  LocateFile: { stored: Schema.String },
+  /** Asks which file a missing one is. */
+  LocateFile: { key: Schema.String },
   /** Asks for a folder to search for everything a project misses. */
   LocateInFolder: {},
   /** Puts a card's result away and keeps what was picked, for the next copy. */
@@ -95,6 +95,6 @@ export const Intent = Schema.TaggedUnion({
   SignOut: {},
   StopCard: {},
   /** Takes one of the files a missing one could be. */
-  UseCandidate: { path: Schema.String, stored: Schema.String },
+  UseCandidate: { key: Schema.String, path: Schema.String },
 });
 export type Intent = typeof Intent.Type;

@@ -55,7 +55,7 @@ const Intents = Layer.effectDiscard(
       CopyLink: ({ key }) => transfers.copyLink(key),
       Download: ({ delivery }) => transfers.download(delivery),
       DropDraft: () => transfers.dropDraft,
-      LocateFile: ({ stored }) => transfers.locateFile(stored),
+      LocateFile: ({ key }) => transfers.locateFile(key),
       LocateInFolder: () => transfers.locateInFolder,
       PutCardAway: () => cards.putAway,
       Quit: () =>
@@ -74,7 +74,7 @@ const Intents = Layer.effectDiscard(
       SignIn: () => account.signIn,
       SignOut: () => account.signOut,
       StopCard: () => cards.stop,
-      UseCandidate: ({ path, stored }) => transfers.useCandidate(stored, path),
+      UseCandidate: ({ key, path }) => transfers.useCandidate(key, path),
     });
     ipcMain.on(INTENT, (event, message) => {
       const intent = isOurs(event.senderFrame) ? decodeIntent(message) : Option.none();

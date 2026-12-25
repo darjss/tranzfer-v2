@@ -59,10 +59,12 @@ export const MissingFile = Schema.Struct({
   embedded: Schema.Boolean,
   /** How many frames of a sequence aren't there. 0 when the file itself isn't. */
   frames: Schema.Int,
+  /** Tells it apart from the missing files of other projects. */
+  key: Schema.String,
   name: Schema.String,
   /** Premiere had it marked as offline already. */
   offline: Schema.Boolean,
-  /** Its path as the project has it, which also names it here. */
+  /** Its path as the project has it. */
   stored: Schema.String,
 });
 export type MissingFile = typeof MissingFile.Type;
@@ -107,7 +109,8 @@ export type ProjectReport = typeof ProjectReport.Type;
 
 /** What a person told us about media we couldn't find. */
 export const ProjectHelp = Schema.Struct({
-  chosen: Schema.Array(Schema.Struct({ path: Schema.String, stored: Schema.String })),
+  /** Files picked by hand, by the `key` of the missing one. */
+  chosen: Schema.Array(Schema.Struct({ key: Schema.String, path: Schema.String })),
   /** Folders to search. */
   lookIn: Schema.Array(Schema.String),
 });

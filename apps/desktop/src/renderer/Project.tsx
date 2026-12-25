@@ -40,7 +40,7 @@ const Missing = (props: { busy: boolean; file: MissingFile; send: (intent: Inten
               disabled={props.busy}
               look="small"
               onClick={() => {
-                props.send(Intent.cases.UseCandidate.make({ path, stored: props.file.stored }));
+                props.send(Intent.cases.UseCandidate.make({ key: props.file.key, path }));
               }}
             >
               Use this one
@@ -54,7 +54,7 @@ const Missing = (props: { busy: boolean; file: MissingFile; send: (intent: Inten
           disabled={props.busy}
           look="small"
           onClick={() => {
-            props.send(Intent.cases.LocateFile.make({ stored: props.file.stored }));
+            props.send(Intent.cases.LocateFile.make({ key: props.file.key }));
           }}
         >
           Choose the file

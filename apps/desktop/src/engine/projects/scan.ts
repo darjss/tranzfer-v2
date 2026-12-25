@@ -18,7 +18,7 @@ import type { OnDisk } from "./disk";
 import { readProject } from "./index";
 import type { ReadProject } from "./index";
 import { isIn, isShared, layOut, unique } from "./layout";
-import { kindOf, nameOf } from "./locate";
+import { keyOf, kindOf, nameOf } from "./locate";
 import { foldName } from "./stored-path";
 import type { UnreadableProject } from "./unreadable-project";
 
@@ -154,13 +154,16 @@ const listProjects = (
   }));
 };
 
-const missingFrom = (used: readonly Used[]) => {
+const missingFrom = (projects: readonly ReadProject[]) => {
   const missing = new Map<string, MissingFile>();
-  for (const { candidates, embedded, found, offline, stored, title } of used) {
-    if (found === undefined || found.framesMissing > 0) {
-      const { framesMissing: frames } = found ?? { framesMissing: 0 };
-      const name = nameOf(stored) || title;
-      missing.set(stored, { candidates, embedded, frames, name, offline, stored });
+  for (const { files, project } of projects) {
+    for (const { candidates, embedded, found, offline, stored, title } of files) {
+      if (found === undefined || found.framesMissing > 0) {
+        const { framesMissing: frames } = found ?? { framesMissing: 0 };
+        const key = keyOf(project.folder, stored);
+        const name = nameOf(stored) || title;
+        missing.set(key, { candidates, embedded, frames, key, name, offline, stored });
+      }
     }
   }
   return [...missing.values()];
@@ -243,7 +246,7 @@ export const scan = Effect.fn("Projects.scan")(function* scan(
     Effect.catchTag("DeliveryRefused", ({ reason }) => Effect.succeed(reason)),
   );
   const used = read.flatMap((project) => project.files);
-  const missing = missingFrom(used);
+  const missing = missingFrom(read);
   return {
     bytes: sure.reduce((total, { size }) => total + size, 0),
     fileCount: sure.length,
