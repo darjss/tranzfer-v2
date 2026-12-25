@@ -212,16 +212,17 @@ export const identify = ({ path, source }: Found["files"][number]) =>
   );
 
 /** The same for a file somebody agreed to send, which it still has to be. */
-export const identifyListed = Effect.fn("Source.identifyListed")(function* identifyListed(
-  file: ListedFile,
-) {
-  const real = yield* Effect.tryPromise({
-    catch: () => new CannotSend({ reason: "unreadable" }),
-    try: async () => await realpath(file.source),
-  });
-  const found = yield* identify(file);
-  if (real !== file.source || found.size !== file.size || found.modifiedAt !== file.modifiedAt) {
-    return yield* new CannotSend({ reason: "changed" });
-  }
-  return found;
-});
+export const identifyListed = Effect.fn("Source.identifyListed")(
+  function* identifyListed(file: ListedFile) {
+    const real = yield* Effect.tryPromise({
+      catch: deviceFailed,
+      try: async () => await realpath(file.source),
+    });
+    const found = yield* identify(file);
+    if (real !== file.source || found.size !== file.size || found.modifiedAt !== file.modifiedAt) {
+      return yield* new CannotSend({ reason: "changed" });
+    }
+    return found;
+  },
+  Effect.mapError(() => new CannotSend({ reason: "changed" })),
+);
