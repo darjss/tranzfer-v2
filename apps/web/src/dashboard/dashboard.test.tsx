@@ -449,6 +449,7 @@ describe("dashboard reactivity", () => {
     // restore() marked it: the server still says uploading, this browser has
     // the record but not the file.
     patchTransfer(transfer.id, { confirmed: 20 * MB, phase: "needsFile" });
+    flush();
     const runtime = makeWorld([waiting]);
     const { artifact } = await captureArtifact(
       () => {
@@ -494,6 +495,7 @@ describe("dashboard reactivity", () => {
       throw new Error("fixture needs a transfer");
     }
     patchTransfer(transfer.id, { confirmed: 20 * MB, phase: "needsFile" });
+    flush();
     const gate = Deferred.makeUnsafe<boolean>();
     const runtime = makeWorld([waiting], gate);
     const { artifact } = await captureArtifact(
@@ -880,8 +882,9 @@ describe("dashboard reactivity", () => {
     // The pending flag is an optimistic true that each of the two calls ends.
     expect(artifact).toHaveNoDiagnostics({ allow: ["OPTIMISTIC_REVERTED"] });
     // Two calls, two state changes (button to form, form to the note) and the
-    // pending flag on each; nothing recomputes without changing.
-    assertBudget(artifact, { allow: ["OPTIMISTIC_REVERTED"], maxReruns: 15, maxWastedRuns: 0 });
+    // pending flag on each. Solid confirms each reader of the flag once more
+    // when the action settles; that pass is the only one that changes nothing.
+    assertBudget(artifact, { allow: ["OPTIMISTIC_REVERTED"], maxReruns: 17, maxWastedRuns: 1 });
     await runtime.dispose();
   });
 
@@ -1127,7 +1130,9 @@ describe("dashboard reactivity", () => {
     expect(card.getByText(/We can't see anyone's inbox/u)).toBeInTheDocument();
     expect(card.getByRole("button", { name: "Email it to more people" })).toBeInTheDocument();
     expect(artifact).toHaveNoDiagnostics({ allow: ["OPTIMISTIC_REVERTED"] });
-    assertBudget(artifact, { allow: ["OPTIMISTIC_REVERTED"], maxReruns: 45, maxWastedRuns: 0 });
+    // The unchanged run is Solid confirming the Send button's label when the
+    // action settles.
+    assertBudget(artifact, { allow: ["OPTIMISTIC_REVERTED"], maxReruns: 45, maxWastedRuns: 1 });
     await runtime.dispose();
   });
 

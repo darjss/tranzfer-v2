@@ -48,12 +48,13 @@ Names that moved since 4.0.0-rc. The old form fails or does not exist.
 
 ## Solid 2
 
-Read `apps/web/node_modules/solid-js/CHEATSHEET.md` first. It matches the installed rc.13; the skill's `references/` target rc.8. Types are in `apps/web/node_modules/solid-js/types` and `apps/web/node_modules/@solidjs/web/types`. Repair guides for diagnostic codes are in `apps/web/node_modules/solid-js/skills/reactivity-diagnostics/SKILL.md` and `apps/web/node_modules/@solidjs/diagnostics/skills/agent-loops/SKILL.md`. `@solidjs/router` is 2.0.0-next.35 and `@solidjs/meta` is 1.0.0-next.2; neither ships docs beyond a README.
+Read `apps/web/node_modules/solid-js/CHEATSHEET.md` first. It matches the installed version; the skill's `references/` target 2.0.0-rc.8. Types are in `apps/web/node_modules/solid-js/types` and `apps/web/node_modules/@solidjs/web/types`. Repair guides for diagnostic codes are in `apps/web/node_modules/solid-js/skills/reactivity-diagnostics/SKILL.md` and `apps/web/node_modules/@solidjs/diagnostics/skills/agent-loops/SKILL.md`. `@solidjs/router` and `@solidjs/meta` ship no docs beyond a README.
 
 - `createEffect(compute, apply)` takes two functions. Lint names the replacement for each removed `solid-js` import. The cheatsheet's "What changed from 1.x" lists the rest: `onMount` is `onSettled`, `on()` and `createComputed` are gone, `ErrorBoundary` is `Errored`.
 - `<For each>` rows are plain values and the index is an accessor. With `keyed={false}` or `keyed={fn}` the row is an accessor. `<Show>` and `<Match>` function children get an accessor unless `keyed`. Read an accessor in JSX, a memo or an effect, never at the top of the callback.
 - A list rebuilt from fresh objects on every change trips `HOT_SCOPE_TIME`. Project it by id with `createProjection(fn, [], { name })` (see `apps/web/src/marketing/PriceCalculator.tsx`). Adding `keyed` did not help.
 - `<Dynamic>` is deprecated. Use `dynamic(() => Component)`. `clientOnly(() => import(...))` renders only the fallback on the server (see `apps/web/src/App.tsx`).
+- `apps/web/src/middleware.ts` functions take `(event, next)`, typed `StartMiddleware` from `@solidjs/vite-plugin`. `FetchMiddleware` in `@solidjs/web` still describes the older `(request, next)`; it type-checks in an array and then fails at runtime.
 - `@solidjs/meta` has no `MetaProvider`. Import `Title`, `Meta`, `Link` directly.
 - The `solid/reactivity` lint wants `onClick={() => props.dismiss()}`, not `onClick={props.dismiss}`.
 - Effect reads and mutations go through `docs/SOLID-EFFECT-BINDING.md`. `Schema.Class` instances do not survive Solid's SSR serializer; send `Schema.Struct` data.
@@ -75,6 +76,8 @@ Diagnostics in component tests (`captureArtifact` from `@solidjs/diagnostics`):
 
 - `toHaveNoDiagnostics()` filters by code and ignores severity, so an `info` record fails it. `OPTIMISTIC_REVERTED` is `info` and fires for the documented `createOptimistic(false)` saving flag. Tests allow it with a comment.
 - `HOT_SCOPE_TIME` is a wall-clock budget of 8 ms of compute per 1000 ms window that shared CI runners overshoot at random. `apps/web/vitest-setup.ts` turns it off for every `captureArtifact` (#183). Do not restructure markup to satisfy it.
+- When an action settles, Solid runs each reader of its optimistic flag once more, often with nothing changed. Budget for that extra run.
+- `flush()` after a store write in the test's setup. An unflushed write lands after the mount and shows up as re-runs with no cause.
 - Pick `maxReruns` by running once with a large budget, reading `artifact.attribution.reruns.length`, then setting the budget to that count.
 
 ## Alchemy
