@@ -100,8 +100,8 @@ export const toView = Effect.fn("Deliveries.toView")(function* toView(
     note: row.note,
     openCount: row.link.openCount,
     recipients: row.recipients.map((named) => ({
-      connectionId: named.connectionId,
       email: named.recipient.email,
+      id: named.connectionId,
       name: named.recipient.name,
       status: recipientStatus(named),
     })),

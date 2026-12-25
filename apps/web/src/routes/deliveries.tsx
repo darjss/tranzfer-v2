@@ -185,15 +185,22 @@ const DeliveriesPage = () => {
   };
   const hasLive = () =>
     deliveries.some((delivery) => delivery.status === "open" || delivery.status === "ready");
-  const connected = () => people.filter((person) => person.status === "connected");
+  // On phones, live deliveries and a waiting inbox come before the send card.
+  const listFirst = () => hasLive() || inbox.length > 0;
+  const connected = createMemo(() => people.filter((person) => person.status === "connected"), {
+    name: "Deliveries.connected",
+  });
 
   const [retention, setRetention] = createSignal<RetentionDays>(defaultRetentionDays);
   const [picked, setPicked] = createSignal<readonly ConnectionId[]>([]);
   // Someone picked whose connection has ended since is no longer sent to.
-  const recipients = () =>
-    connected()
-      .map((person) => person.id)
-      .filter((id) => picked().includes(id));
+  const recipients = createMemo(
+    () =>
+      connected()
+        .map((person) => person.id)
+        .filter((id) => picked().includes(id)),
+    { name: "Deliveries.recipients" },
+  );
   const [problems, setProblems] = createSignal<readonly string[]>([]);
   const [dragging, setDragging] = createSignal(false);
   let filesInput: HTMLInputElement | undefined;
@@ -470,7 +477,7 @@ const DeliveriesPage = () => {
                       textWrap: "balance",
                     }),
                     // The board leads on phones, so the heading steps aside.
-                    hasLive() && css({ lgDown: { srOnly: true } }),
+                    listFirst() && css({ lgDown: { srOnly: true } }),
                   )}
                 >
                   Send something <br />
@@ -527,9 +534,9 @@ const DeliveriesPage = () => {
                   }}
                 />
               </div>
-              {/* On phones, live deliveries come first so progress and links
+              {/* On phones this comes first so progress, links and the inbox
                   sit above the fold; the send card follows. */}
-              <div class={cx(hasLive() && css({ lgDown: { order: "-1" } }))}>
+              <div class={cx(listFirst() && css({ lgDown: { order: "-1" } }))}>
                 <Show when={inbox.length > 0 || connected().length > 0}>
                   <Inbox hide={hide} inbox={inbox} />
                 </Show>

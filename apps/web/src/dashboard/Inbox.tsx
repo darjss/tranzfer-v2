@@ -1,7 +1,16 @@
 import type { DeliveryId, InboxDelivery, TransferId } from "@tranzfer/contracts";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
-import { createMemo, createSignal, Errored, For, Loading, Show, useContext } from "solid-js";
+import {
+  createMemo,
+  createSignal,
+  Errored,
+  For,
+  latest,
+  Loading,
+  Show,
+  useContext,
+} from "solid-js";
 import { css } from "styled-system/css";
 
 import PhDownloadSimpleBold from "~icons/ph/download-simple-bold";
@@ -107,7 +116,10 @@ function Item(props: {
   delivery: InboxDelivery;
   hide: (deliveryId: DeliveryId) => Promise<string | undefined>;
 }) {
-  const [open, setOpen] = createSignal(false);
+  const [opened, setOpened] = createSignal(false);
+  // The row also reads the polled list, and Solid holds a write until a read
+  // it shares an effect with settles. latest opens the row during a poll.
+  const open = () => latest(opened);
   const [problem, setProblem] = createSignal<string>();
   const hide = async () => {
     setProblem(undefined);
@@ -169,7 +181,7 @@ function Item(props: {
             aria-expanded={open() ? "true" : "false"}
             aria-label={`${open() ? "Close" : "Open"} ${props.delivery.title}`}
             onClick={() => {
-              setOpen((was) => !was);
+              setOpened((was) => !was);
             }}
             size="xs"
           >

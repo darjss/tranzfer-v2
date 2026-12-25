@@ -137,8 +137,9 @@ export type RecipientStatus = typeof RecipientStatus.Type;
 
 /** A person a delivery is for, as its sender sees them. */
 export const DeliveryRecipient = Schema.Struct({
-  connectionId: ConnectionId,
   email: Schema.String,
+  /** The connection it was sent through. */
+  id: ConnectionId,
   name: Schema.String,
   status: RecipientStatus,
 });

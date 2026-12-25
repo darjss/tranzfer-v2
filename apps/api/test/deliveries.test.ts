@@ -1825,7 +1825,7 @@ layer(emailsLayer)("Inbox", (it) => {
       });
       const [one, two] = firstTwo(created.transfers);
       expect(created.recipients).toEqual([
-        { connectionId: rowId, email: "rae@test", name: "Rae", status: "notOpened" },
+        { email: "rae@test", id: rowId, name: "Rae", status: "notOpened" },
       ]);
       // Space is counted once, against the sender.
       expect(yield* deliveries.activeBytes(sam)).toBe(12);

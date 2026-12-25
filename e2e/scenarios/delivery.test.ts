@@ -466,27 +466,70 @@ layer(Target.layer)("staging deliveries", (it) => {
     }),
   );
 
-  it.effect("people · an invite shows only the address, and withdrawing takes it back", () =>
-    Effect.gen(function* people() {
-      const { api } = yield* Target;
-      const me = yield* api.GetMe();
-      const self = yield* Effect.flip(api.InviteConnection({ email: me.email.toUpperCase() }));
-      expect(self._tag).toBe("InviteRefused");
+  it.effect(
+    "people · an invite shows only the address, can't be sent to, and withdrawing takes it back",
+    () =>
+      Effect.gen(function* people() {
+        const { api } = yield* Target;
+        const me = yield* api.GetMe();
+        const self = yield* Effect.flip(api.InviteConnection({ email: me.email.toUpperCase() }));
+        expect(self._tag).toBe("InviteRefused");
 
-      // One fixed address: a stage charges it against the invite cap once.
-      const email = "people-scenario@example.com";
-      const find = Effect.map(api.ListConnections(), (list) =>
-        list.filter((person) => person.email === email),
-      );
-      yield* api.InviteConnection({ email: "People-Scenario@example.com" });
-      const [invited] = yield* find;
-      expect(invited).toMatchObject({ email, name: null, status: "invited" });
-      const { id } = yield* required(invited, "the invite is not listed");
-      const accept = yield* Effect.flip(api.AcceptConnection({ connectionId: id }));
-      expect(accept._tag).toBe("InviteNotFound");
-      yield* api.RemoveConnection({ connectionId: id });
-      expect(yield* find).toEqual([]);
-    }),
+        // One fixed address: a stage charges it against the invite cap once.
+        const email = "people-scenario@example.com";
+        const find = Effect.map(api.ListConnections(), (list) =>
+          list.filter((person) => person.email === email),
+        );
+        yield* api.InviteConnection({ email: "People-Scenario@example.com" });
+        const [invited] = yield* find;
+        expect(invited).toMatchObject({ email, name: null, status: "invited" });
+        const { id } = yield* required(invited, "the invite is not listed");
+        const accept = yield* Effect.flip(api.AcceptConnection({ connectionId: id }));
+        expect(accept._tag).toBe("InviteNotFound");
+
+        // Only a connected person can be sent to, and a refused delivery never exists.
+        const delivery = {
+          files: [
+            {
+              contentType: null,
+              id: TransferId.make(randomUUID()),
+              lastModified: Date.now(),
+              path: "for-you.txt",
+              size: 5,
+            },
+          ],
+          id: DeliveryId.make(randomUUID()),
+          retentionDays: 1,
+          title: "Inbox scenario",
+        } satisfies NewDelivery;
+        const unanswered = yield* Effect.flip(
+          api.CreateDelivery({ ...delivery, recipients: [id] }),
+        );
+        expect(unanswered._tag).toBe("RecipientNotConnected");
+        const missing = yield* Effect.flip(api.CancelDelivery({ deliveryId: delivery.id }));
+        expect(missing._tag).toBe("DeliveryNotFound");
+
+        // The inbox is for the people named: the sender's own delivery isn't in it.
+        const sent = yield* api.CreateDelivery(delivery);
+        expect(sent.recipients).toEqual([]);
+        const inbox = yield* api.ListInbox();
+        expect(inbox.map((item) => item.id)).not.toContain(sent.id);
+        const transferId = sent.transfers[0].id;
+        const refused = yield* Effect.all([
+          Effect.flip(api.ListInboxFiles({ deliveryId: sent.id })),
+          Effect.flip(api.SignInboxDownload({ transferId })),
+          Effect.flip(api.ReportInboxDownload({ event: "saved", transferId })),
+        ]);
+        expect(refused.map((error) => error._tag)).toEqual([
+          "DeliveryNotFound",
+          "DeliveryNotFound",
+          "DeliveryNotFound",
+        ]);
+        yield* api.CancelDelivery({ deliveryId: sent.id });
+
+        yield* api.RemoveConnection({ connectionId: id });
+        expect(yield* find).toEqual([]);
+      }),
   );
 
   it.effect("cancel · aborts remote multipart and closes signing", () =>

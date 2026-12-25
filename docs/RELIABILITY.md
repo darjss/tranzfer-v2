@@ -253,6 +253,16 @@ How the recipient page does it today:
 - The sender's row says how far the download got, but the server never sees bytes move: R2 serves them straight to the browser. The recipient page reports `started` when a file's Download is clicked or its folder save begins, and `saved` when a folder save has the whole file on disk (`ReportDownload`, one `download` row per file, upserted). A one-file download in the browser's own manager is never reported finished, so it reads "Download started". A report is a claim by whoever holds the link, and a download proves nothing about the files being opened.
 - The sender's row also says how often the link was opened and when last (`link.open_count`, `link.last_opened_at`). Only the recipient page's `OpenLink` with `pageLoad` that gets the files counts. Locked, expired and cancelled loads, and the re-opens a download click or Download all makes for fresh URLs, do not. A transport retry that reached the server counts twice, and so does the sender previewing their own link.
 
+### Inbox downloads
+
+People named on a delivery download by session and transfer id, never through the link (`Inbox` in `apps/api/src/inbox.ts`). The dashboard saves with the same folder code as the link page.
+
+- `SignInboxDownload` signs one file, and only for a named person whose connection to the sender is accepted, on a ready, unexpired, uncancelled delivery. The URL never outlives the delivery. One already signed keeps working when the connection ends, until the delivery does.
+- A folder save signs again on every attempt, so an expired URL costs one retry.
+- `ReportInboxDownload` writes one `recipient_download` row per file and person. The link's `download` rows stay separate. Saving a file twice, or reporting it twice at once, counts it once: `delivery_recipient.files_saved` moves in the batch that marks the file saved.
+- A `saved` report still counts after the delivery expires, because the download can outlive it. It doesn't after a cancel or once the connection ends.
+- Clients poll `ListInbox`. It reads about 4 rows for each live delivery and none for an empty inbox, because the counts it shows sit on `delivery_recipient`. Don't join `transfer` into it.
+
 ### Link passwords and previews
 
 A sender can put a password on a delivery's link (`SetLinkPassword`, owner only; 8 to 128 characters; null removes it). The API stores `pbkdf2-sha256$<iterations>$<salt>$<hash>` in `link.password_hash`: PBKDF2-SHA256, 100,000 iterations (the most a Worker's WebCrypto allows), a random 16-byte salt, 256 bits out. Passwords are never emailed, logged or sent back.
