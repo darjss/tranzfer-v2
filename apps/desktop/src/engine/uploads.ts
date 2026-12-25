@@ -20,7 +20,6 @@ import {
   deviceFailed,
   fingerprint,
   listRemoteParts,
-  matchesObject,
   retryWhileNotUploaded,
   verifyParts,
 } from "@tranzfer/upload-core";
@@ -36,6 +35,7 @@ import * as Semaphore from "effect/Semaphore";
 import { JobState, CannotSend } from "../shared/transfers";
 import type { ListedFile } from "../shared/projects";
 import type { Person, Problem } from "../shared/transfers";
+import { matchesOnThread } from "./hashing";
 import { JobStore } from "./job-store";
 import type { JobRow, NewUploadFile, UploadFile } from "./job-store";
 import { Live } from "./live";
@@ -351,8 +351,8 @@ const make = Effect.gen(function* makeUploads() {
     const parts: string[] = [];
     const same = yield* Effect.tryPromise({
       catch: deviceFailed,
-      try: async () =>
-        await matchesObject(source.file, etag, (checked, md5) => {
+      try: async (signal) =>
+        await matchesOnThread(source.handle, file.size, etag, signal, (checked, md5) => {
           parts.push(md5);
           live.showAside(file.job, JobState.cases.Comparing.make({ checked, size: file.size }));
         }),

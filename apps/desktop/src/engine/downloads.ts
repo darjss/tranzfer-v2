@@ -3,7 +3,7 @@ import { basename, dirname } from "node:path";
 
 import { checkFiles } from "@tranzfer/contracts";
 import type { DeliveryId, DeliveryRefused, InboxFile } from "@tranzfer/contracts";
-import { deviceFailed, matchesObject } from "@tranzfer/upload-core";
+import { deviceFailed } from "@tranzfer/upload-core";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -11,6 +11,7 @@ import * as Option from "effect/Option";
 import * as Semaphore from "effect/Semaphore";
 
 import { JobState } from "../shared/transfers";
+import { matchesOnThread } from "./hashing";
 import { Inbox } from "./inbox";
 import { JobStore } from "./job-store";
 import type { DownloadFile, JobRow } from "./job-store";
@@ -35,7 +36,6 @@ import {
 } from "./landing";
 import { Live } from "./live";
 import { Session } from "./session";
-import { sourceOf } from "./source";
 import { answered, Blocked, eachOf, retryQuickly, Stalled } from "./trouble";
 import { watched } from "./watched";
 
@@ -47,11 +47,11 @@ const CHECKPOINT_MS = 5000;
 
 const ended = () => Effect.fail(new Blocked({ file: null, problem: "ended" }));
 
-const disk = <A>(path: string | null, run: () => Promise<A>) =>
+const disk = <A>(path: string | null, run: (signal: AbortSignal) => Promise<A>) =>
   Effect.tryPromise({
     catch: (error) =>
       error instanceof Blocked ? error : new Blocked({ file: path, problem: "unwritable" }),
-    try: async () => await onDisk(path, run),
+    try: async (signal) => await onDisk(path, async () => await run(signal)),
   });
 
 /** Reads the file back from the disk and compares it with storage's ETag. */
@@ -59,9 +59,10 @@ const verify = async (
   handle: FileHandle,
   size: number,
   etag: string,
-  onChecked?: (bytes: number) => void,
+  signal: AbortSignal,
+  onChecked: (bytes: number) => void = () => undefined,
 ) => {
-  const matches = await matchesObject(sourceOf(handle, size), etag, onChecked);
+  const matches = await matchesOnThread(handle, size, etag, signal, onChecked);
   // An ETag of another shape proves nothing, and says so.
   if (matches === undefined) {
     return "unknown";
@@ -249,13 +250,13 @@ const make = Effect.gen(function* makeDownloads() {
     // Something may have the new name. It is ours only if it holds the
     // delivery's bytes. An old name still there then stays: after a power cut
     // on FAT the two can share their bytes.
-    return yield* disk(file.path, async () => {
+    return yield* disk(file.path, async (signal) => {
       const landed = await openLanded(target);
       try {
         if (
           landed === undefined ||
           (await landed.stat()).size !== file.size ||
-          (await verify(landed, file.size, etag)) !== "intact"
+          (await verify(landed, file.size, etag, signal)) !== "intact"
         ) {
           return false;
         }
@@ -341,9 +342,9 @@ const make = Effect.gen(function* makeDownloads() {
         return false;
       }
     }
-    return yield* disk(file.path, async () => {
+    return yield* disk(file.path, async (signal) => {
       await part.sync();
-      const result = await verify(part, file.size, file.listed_etag ?? "", (checked) => {
+      const result = await verify(part, file.size, file.listed_etag ?? "", signal, (checked) => {
         live.showAside(file.job, JobState.cases.Comparing.make({ checked, size: file.size }));
       });
       return result === "intact";
@@ -408,9 +409,9 @@ const make = Effect.gen(function* makeDownloads() {
               yield* receive(file, handle, folder);
             }
             live.show(file.job, JobState.cases.Checking.make({}));
-            const result = yield* disk(file.path, async () => {
+            const result = yield* disk(file.path, async (signal) => {
               await handle.sync();
-              return await verify(handle, file.size, current(file).etag ?? "");
+              return await verify(handle, file.size, current(file).etag ?? "", signal);
             });
             if (result !== "intact") {
               yield* disk(file.path, async () => {
