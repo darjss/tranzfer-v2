@@ -24,6 +24,7 @@
     "@solidjs/web": "catalog:",
     "@tranzfer/contracts": "workspace:*",
     "@tranzfer/theme": "workspace:*",
+    "@tranzfer/upload-core": "workspace:*",
     "@types/node": "catalog:",
     "effect": "catalog:",
     "electron": "45.8.2",

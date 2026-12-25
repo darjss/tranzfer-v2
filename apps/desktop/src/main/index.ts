@@ -13,6 +13,7 @@ import { AccountHolder } from "./account";
 import { Engine } from "./engine";
 import { Shell } from "./shell";
 import { setStartAtLogin, startsAtLogin } from "./start-at-login";
+import { Transfers } from "./transfers";
 import { View } from "./view";
 import { isOurs, lockDown, registerScheme } from "./window";
 
@@ -37,16 +38,24 @@ const Intents = Layer.effectDiscard(
   Effect.gen(function* intents() {
     const account = yield* AccountHolder;
     const shell = yield* Shell;
+    const transfers = yield* Transfers;
     const view = yield* View;
     const run = yield* FiberSet.makeRuntime();
 
     const answer = Intent.match({
+      Act: ({ action, key }) => transfers.act(key, action),
       CancelSignIn: () => account.cancelSignIn,
+      Choose: ({ what }) => transfers.choose(what),
+      CopyLink: ({ key }) => transfers.copyLink(key),
+      Download: ({ delivery }) => transfers.download(delivery),
+      DropDraft: () => transfers.dropDraft,
       Quit: () =>
         Effect.sync(() => {
           app.quit();
         }),
       Ready: () => shell.push,
+      Reveal: ({ key }) => transfers.reveal(key),
+      Send: ({ people, retentionDays }) => transfers.send(people, retentionDays),
       SetStartAtLogin: ({ enabled }) =>
         Effect.gen(function* changeStartAtLogin() {
           yield* setStartAtLogin(enabled);
@@ -66,12 +75,16 @@ const Intents = Layer.effectDiscard(
 
 const Main = Intents.pipe(
   Layer.provideMerge(Shell.layer),
+  Layer.provideMerge(Transfers.layer),
   Layer.provideMerge(AccountHolder.layer(origin)),
   Layer.provideMerge(Engine.layer(origin)),
   Layer.provideMerge(
     View.layer({
       account: Account.cases.Checking.make({}),
+      draft: null,
       engine: "starting",
+      inbox: null,
+      jobs: [],
       server: production ? null : host,
       startAtLogin: null,
       tray: true,

@@ -1,0 +1,291 @@
+import { constants } from "node:fs";
+import {
+  link,
+  lstat,
+  mkdir,
+  open,
+  readdir,
+  realpath,
+  rename,
+  stat,
+  statfs,
+  unlink,
+} from "node:fs/promises";
+import type { FileHandle } from "node:fs/promises";
+import { basename, dirname, join, parse } from "node:path";
+
+import { maxNameBytes } from "@tranzfer/contracts";
+import * as Match from "effect/Match";
+import * as Option from "effect/Option";
+import * as Schema from "effect/Schema";
+
+import type { Problem } from "../shared/transfers";
+import { Blocked } from "./trouble";
+
+// The folder a person picked to receive files in. Every name in here came from
+// somebody else, so nothing is overwritten and nothing leaves the folder.
+
+/** What downloads leave free on the disk for everything else on it. */
+const RESERVE = 100_000_000;
+
+const Failure = Schema.Struct({ code: Schema.String });
+const codeOf = Schema.decodeUnknownOption(Failure);
+
+const problemOf = Match.type<string>().pipe(
+  Match.withReturnType<Problem>(),
+  Match.whenOr("EDQUOT", "ENOSPC", () => "diskFull"),
+  // FAT stops at 4 GiB.
+  Match.when("EFBIG", () => "tooBig"),
+  // A disk that was pulled out reports any of these.
+  Match.whenOr("EIO", "ENODEV", "ENOENT", "ENOTDIR", "ENXIO", () => "folderGone"),
+  Match.orElse(() => "unwritable"),
+);
+
+/** Runs one step on the disk. What goes wrong there is for a person to solve, not for a retry. */
+export const onDisk = async <A>(path: string | null, run: () => Promise<A>) => {
+  // The adapter edge. The error's message has a local path in it, so only its
+  // code goes further.
+  try {
+    return await run();
+  } catch (error) {
+    if (error instanceof Blocked) {
+      throw error;
+    }
+    throw new Blocked({
+      file: path,
+      problem: Option.match(codeOf(error), {
+        onNone: () => "unwritable",
+        onSome: ({ code }) => problemOf(code),
+      }),
+    });
+  }
+};
+
+const isCode = (...codes: readonly string[]) =>
+  Schema.is(Schema.Struct({ code: Schema.Literals(codes) }));
+const isMissing = isCode("ENOENT", "ENOTDIR");
+const isTaken = isCode("EEXIST");
+// exFAT, FAT and some network disks have no hard links, and each says so its own way.
+const hasNoLinks = isCode(
+  "EACCES",
+  "EISDIR",
+  "EMLINK",
+  "ENOSYS",
+  "ENOTSUP",
+  "EOPNOTSUPP",
+  "EPERM",
+  "UNKNOWN",
+);
+
+const unlessMissing = async <A>(run: Promise<A>) => {
+  try {
+    return await run;
+  } catch (error) {
+    if (isMissing(error)) {
+      return undefined;
+    }
+    throw error;
+  }
+};
+
+// Windows opens a device for these names, with or without an extension.
+const DEVICE =
+  /^(?:aux|con|conin\$|conout\$|nul|prn|(?:com|lpt)[\d\u00B9\u00B2\u00B3])(?:$|[ .:])/iu;
+
+/** A sender's name as this system can hold it. The contract already refused paths and controls. */
+export const localName = (name: string, platform: NodeJS.Platform = process.platform) => {
+  if (platform !== "win32") {
+    return name;
+  }
+  // Windows drops a trailing dot or space, and a colon opens a hidden stream.
+  const safe = name.replaceAll(/[<>:"|?*]/gu, "_").replace(/[ .]$/u, "_");
+  return DEVICE.test(safe) ? `_${safe}` : safe;
+};
+
+/** `clip.mov`, `clip (2).mov`, cut to a length every disk takes. */
+const numbered = (name: string, copy: number) => {
+  const { ext, name: stem } = parse(name);
+  const kept = Buffer.byteLength(ext) > maxNameBytes / 2 ? "" : ext;
+  const tail = `${copy === 1 ? "" : ` (${copy})`}${kept}`;
+  const letters = Array.from(
+    new Intl.Segmenter().segment(kept === ext ? stem : name),
+    ({ segment }) => segment,
+  );
+  while (Buffer.byteLength(letters.join("") + tail) > maxNameBytes) {
+    letters.pop();
+  }
+  return letters.join("") + tail;
+};
+
+// macOS and Windows treat these spellings as one file, and a folder made here
+// may end up there.
+const spelling = (name: string) => name.normalize("NFC").toLowerCase();
+
+const syncFolder = async (folder: string) => {
+  // Windows has no handle for a folder and writes its entries through.
+  if (process.platform === "win32") {
+    return;
+  }
+  const handle = await open(folder, "r");
+  try {
+    await handle.sync();
+  } finally {
+    await handle.close();
+  }
+};
+
+/** The picked folder's real path. It is never created here: a missing one is a disk that is out. */
+export const findFolder = async (folder: string) => {
+  const real = await realpath(folder);
+  if (!(await stat(real)).isDirectory()) {
+    throw new Blocked({ file: null, problem: "folderGone" });
+  }
+  return real;
+};
+
+/** An empty folder where files should be is the mount point of a disk that is out. */
+export const isEmpty = async (folder: string) => (await readdir(folder)).length === 0;
+
+/** Refuses when `needed` more bytes wouldn't leave the disk room to breathe. */
+export const checkSpace = async (folder: string, needed: number, path: string | null) => {
+  const { bavail, blocks, bsize } = await statfs(folder);
+  // Some network disks report no size at all.
+  if (blocks > 0 && bavail * bsize < needed + RESERVE) {
+    throw new Blocked({ file: path, problem: "diskFull" });
+  }
+};
+
+/**
+ * The folder for `path` inside `root`, made where it is missing. Only real
+ * folders are entered: a file or a link of that name could lead anywhere, so
+ * the delivery gets a folder of its own beside it. One caller at a time.
+ */
+export const enterFolders = async (root: string, path: string) => {
+  let at = root;
+  for (const segment of path.split("/").slice(0, -1)) {
+    const inside = at;
+    for (let copy = 1; at === inside; copy += 1) {
+      const candidate = join(inside, numbered(localName(segment), copy));
+      const found = await unlessMissing(lstat(candidate));
+      if (found === undefined) {
+        await mkdir(candidate);
+        await syncFolder(inside);
+        at = candidate;
+      } else if (found.isDirectory()) {
+        at = candidate;
+      }
+    }
+  }
+  return at;
+};
+
+const FOLLOW_NO_LINK = process.platform === "win32" ? 0 : constants.O_NOFOLLOW;
+
+/** The unfinished file, cut back to the bytes known to be on the disk. Undefined when they aren't there. */
+export const openPart = async (temp: string, bytes: number) => {
+  const create = bytes === 0 ? constants.O_CREAT : 0;
+  const handle = await unlessMissing(open(temp, constants.O_RDWR | FOLLOW_NO_LINK | create, 0o666));
+  if (handle === undefined) {
+    return;
+  }
+  if ((await handle.stat()).size < bytes) {
+    await handle.close();
+    return;
+  }
+  await handle.truncate(bytes);
+  return handle;
+};
+
+/** Opens a landed file to check it, never to change it. */
+export const openLanded = async (target: string) =>
+  await unlessMissing(open(target, constants.O_RDONLY | FOLLOW_NO_LINK));
+
+export const writeFully = async (handle: FileHandle, bytes: Uint8Array, at: number) => {
+  let written = 0;
+  while (written < bytes.byteLength) {
+    const { bytesWritten } = await handle.write(
+      bytes,
+      written,
+      bytes.byteLength - written,
+      at + written,
+    );
+    written += bytesWritten;
+  }
+};
+
+/** Gives `temp` the name `target` unless something has it. Never replaces a file. */
+const claim = async (temp: string, target: string) => {
+  try {
+    await link(temp, target);
+  } catch (error) {
+    if (isTaken(error)) {
+      return false;
+    }
+    if (!hasNoLinks(error)) {
+      throw error;
+    }
+    // Without links an empty file holds the name for the rename to replace.
+    // Dying between the two leaves that empty file, and the next run lands
+    // beside it.
+    try {
+      await (await open(target, "wx")).close();
+    } catch (failure) {
+      if (isTaken(failure)) {
+        return false;
+      }
+      throw failure;
+    }
+    await rename(temp, target);
+    return true;
+  }
+  await unlink(temp);
+  return true;
+};
+
+/**
+ * Moves a finished file to its name, or the first free ` (2)` of it. `record`
+ * runs before each try, so a run that dies in between knows where to look. One
+ * caller at a time, so two deliveries never pick the same name.
+ */
+export const land = async (temp: string, name: string, record: (target: string) => void) => {
+  const folder = dirname(temp);
+  const taken = new Set((await readdir(folder)).map(spelling));
+  for (let copy = 1; ; copy += 1) {
+    const candidate = numbered(localName(name), copy);
+    if (!taken.has(spelling(candidate))) {
+      const target = join(folder, candidate);
+      record(target);
+      if (await claim(temp, target)) {
+        await syncFolder(folder);
+        return;
+      }
+    }
+  }
+};
+
+/** Finishes a landing that died after the file got its name and before it lost the old one. */
+export const finishLanding = async (temp: string, target: string) => {
+  const [from, to] = [await unlessMissing(lstat(temp)), await unlessMissing(lstat(target))];
+  if (from === undefined || to === undefined || from.ino !== to.ino || from.dev !== to.dev) {
+    return false;
+  }
+  await unlink(temp);
+  await syncFolder(dirname(target));
+  return true;
+};
+
+/** Deletes an unfinished file this app made. */
+export const dropPart = async (temp: string) => {
+  await unlessMissing(unlink(temp));
+};
+
+/** What to point at in the file manager: the file, or the delivery's own folder around it. */
+export const landmark = (root: string, target: string) => {
+  let at = target;
+  while (dirname(at) !== root && dirname(at) !== at) {
+    at = dirname(at);
+  }
+  return dirname(at) === root ? at : target;
+};
+
+export const nameOf = (folder: string) => basename(folder) || folder;

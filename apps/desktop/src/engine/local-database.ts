@@ -17,6 +17,66 @@ const migrations = [
      name TEXT NOT NULL,
      image TEXT
    ) STRICT`,
+  // A job is one delivery on its way for one account. Its rows are written
+  // before the request they describe, so a process that dies on any line leaves
+  // enough to continue. upload_part is a cache of what storage confirmed.
+  `CREATE TABLE job (
+     key INTEGER PRIMARY KEY,
+     account TEXT NOT NULL,
+     kind TEXT NOT NULL,
+     delivery TEXT NOT NULL,
+     title TEXT NOT NULL,
+     people TEXT NOT NULL,
+     state TEXT NOT NULL CHECK (state IN ('active', 'cancelling', 'done', 'paused', 'stopped')),
+     problem TEXT,
+     problem_file TEXT,
+     retention_days INTEGER,
+     link TEXT,
+     UNIQUE (account, kind, delivery)
+   ) STRICT;
+   CREATE TABLE upload_file (
+     job INTEGER NOT NULL REFERENCES job ON DELETE CASCADE,
+     id TEXT NOT NULL,
+     path TEXT NOT NULL,
+     source TEXT NOT NULL,
+     size INTEGER NOT NULL,
+     modified_at INTEGER NOT NULL,
+     fingerprint TEXT NOT NULL,
+     fingerprint_version INTEGER NOT NULL,
+     part_size INTEGER NOT NULL,
+     object_key TEXT,
+     upload_id TEXT,
+     state TEXT NOT NULL DEFAULT 'uploading'
+       CHECK (state IN ('uploading', 'completing', 'complete', 'gone')),
+     PRIMARY KEY (job, id)
+   ) STRICT, WITHOUT ROWID;
+   CREATE TABLE upload_part (
+     job INTEGER NOT NULL,
+     file TEXT NOT NULL,
+     number INTEGER NOT NULL,
+     size INTEGER NOT NULL,
+     etag TEXT NOT NULL,
+     PRIMARY KEY (job, file, number),
+     FOREIGN KEY (job, file) REFERENCES upload_file (job, id) ON DELETE CASCADE
+   ) STRICT, WITHOUT ROWID`,
+  // bytes counts only what was flushed to the disk. temp is the unfinished
+  // file's random name, stored before the file exists, and target each name
+  // tried for the finished one, stored before the try. So a file is only ever
+  // continued or taken for ours on the word of its own row.
+  `ALTER TABLE job ADD COLUMN folder TEXT;
+   ALTER TABLE job ADD COLUMN sender TEXT;
+   CREATE TABLE download_file (
+     job INTEGER NOT NULL REFERENCES job ON DELETE CASCADE,
+     id TEXT NOT NULL,
+     path TEXT NOT NULL,
+     size INTEGER NOT NULL,
+     etag TEXT,
+     bytes INTEGER NOT NULL DEFAULT 0,
+     temp TEXT,
+     target TEXT,
+     state TEXT NOT NULL DEFAULT 'pending' CHECK (state IN ('pending', 'saved', 'reported')),
+     PRIMARY KEY (job, id)
+   ) STRICT, WITHOUT ROWID`,
 ];
 
 const decodePrincipal = Schema.decodeUnknownEffect(Principal);
@@ -47,6 +107,8 @@ export class LocalDatabase extends Context.Service<
   LocalDatabase,
   {
     readonly account: Effect.Effect<Option.Option<Principal>>;
+    /** For the job store (job-store.ts), which owns the transfer tables. */
+    readonly db: DatabaseSync;
     readonly forget: Effect.Effect<void>;
     readonly remember: (principal: Principal) => Effect.Effect<void>;
     readonly schemaVersion: number;
@@ -77,6 +139,7 @@ export class LocalDatabase extends Context.Service<
               onSome: (row) => Effect.asSome(Effect.orDie(decodePrincipal(row))),
             }),
           ),
+          db,
           forget: Effect.sync(() => {
             remove.run();
           }),

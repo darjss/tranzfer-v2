@@ -10,6 +10,8 @@ import type {
   RetentionDays,
 } from "@tranzfer/contracts";
 import {
+  confirmedSpeed,
+  deliveryTitle,
   deviceFailed,
   fingerprint,
   isTransientUploadError,
@@ -30,7 +32,6 @@ import * as Schema from "effect/Schema";
 import * as HttpClient from "effect/http/HttpClient";
 import { ApiClient } from "../api/client";
 import { MAX_TRANSPORT_RETRIES, RETRY_CAP, retryTransport, untilOnline } from "../api/retry";
-import { deliveryTitle } from "./files";
 import type { ChosenFile } from "./files";
 import { forget, recordConfirmed, recordUploadId, remember } from "./recovery";
 import type { RecoveryRecord } from "./recovery";
@@ -43,10 +44,6 @@ import { claim, letGo } from "./tabs";
 import { finalizeFor, signFor, start, toUploadRequest } from "./transport";
 import type { PresignableRequest, TransferMeta } from "./transport";
 
-// Speed counts only parts R2 acknowledged, over about the last half minute.
-// Socket progress runs ahead of the server (the OS buffers a burst at the
-// start), so it never feeds speed or time left.
-const SPEED_WINDOW_MS = 30_000;
 // R2's S3 endpoint is HTTP/1.1, so Chromium opens at most 6 connections to
 // it, and each part stream tops out near 18 MiB/s. Six parts fill those
 // connections: 92 MiB/s against 62 at four (bench/upload, 10 GiB on staging).
@@ -61,20 +58,6 @@ const make = Effect.gen(function* makeUploads() {
   const runFork = yield* FiberSet.makeRuntime();
   const runPromise = yield* FiberSet.makeRuntimePromise();
   const reuse = yield* Reuse;
-
-  // The rate from the newest sample at least a window old (or the start, early
-  // on) to this acknowledgement.
-  const ackedSpeed = (samples: { at: number; confirmed: number }[], confirmed: number) => {
-    const now = Date.now();
-    samples.push({ at: now, confirmed });
-    while (samples.length > 2 && now - (samples[1]?.at ?? now) >= SPEED_WINDOW_MS) {
-      samples.shift();
-    }
-    const [base] = samples;
-    return base === undefined || now === base.at
-      ? 0
-      : ((confirmed - base.confirmed) / (now - base.at)) * 1000;
-  };
 
   const sign = Effect.fn("Uploads.sign")(function* sign(request: PresignableRequest) {
     const upload = toUploadRequest(request);
@@ -178,7 +161,7 @@ const make = Effect.gen(function* makeUploads() {
         const confirmed = partBytes(entry.doneParts, file.size ?? 0);
         entry.autoRetries = 0;
         patchTransfer(file.meta.transferId, {
-          bytesPerSecond: ackedSpeed(entry.acks, confirmed),
+          bytesPerSecond: confirmedSpeed(entry.acks, confirmed),
           confirmed,
           phase: "uploading",
         });

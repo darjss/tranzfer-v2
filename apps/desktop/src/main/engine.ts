@@ -2,6 +2,7 @@ import { join } from "node:path";
 
 import { app, utilityProcess } from "electron";
 import type { UtilityProcess } from "electron";
+import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
 import * as Data from "effect/Data";
 import * as Deferred from "effect/Deferred";
@@ -126,7 +127,15 @@ export class Engine extends Context.Service<
               Effect.flatMap(Effect.fromOption),
               Effect.orDie,
               Effect.flatMap(({ value: { client, ended } }) =>
-                Effect.raceFirst(ask(client), Deferred.await(ended)),
+                Effect.raceFirst(
+                  // A client that goes down with its engine interrupts its calls,
+                  // often before `ended` is heard. Taken as it is, that would end
+                  // the caller for good instead of telling it to ask again.
+                  Effect.catchCauseIf(ask(client), Cause.hasInterruptsOnly, () =>
+                    Deferred.await(ended),
+                  ),
+                  Deferred.await(ended),
+                ),
               ),
             ),
         });

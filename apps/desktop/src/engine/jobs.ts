@@ -1,0 +1,331 @@
+import type { UserId } from "@tranzfer/contracts";
+import * as Cause from "effect/Cause";
+import * as Context from "effect/Context";
+import * as Duration from "effect/Duration";
+import * as Effect from "effect/Effect";
+import * as FiberMap from "effect/FiberMap";
+import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
+import * as Predicate from "effect/Predicate";
+import * as Result from "effect/Result";
+import * as Semaphore from "effect/Semaphore";
+import * as Stream from "effect/Stream";
+
+import { JobState } from "../shared/transfers";
+import type { EngineStatus, Job, JobAction, Problem } from "../shared/transfers";
+import { Downloads } from "./downloads";
+import { Inbox } from "./inbox";
+import { JobStore } from "./job-store";
+import type { JobRow } from "./job-store";
+import { nameOf } from "./landing";
+import { Live } from "./live";
+import { Session } from "./session";
+import { Uploads } from "./uploads";
+
+const LONGEST_WAIT = Duration.seconds(30);
+/** How many refusals in a row, each with a fresh signature, are an answer. */
+const REFUSALS = 5;
+/** At most two reports a second, however fast parts land. */
+const REPORT_GAP = "500 millis";
+const LISTED_DONE = 10;
+
+// These can solve themselves: the disk comes back, the file is moved back. The
+// row says why it waits, and looking again is cheap.
+const passing: ReadonlySet<Problem> = new Set([
+  "diskFull",
+  "folderGone",
+  "missing",
+  "unreadable",
+  "unwritable",
+]);
+
+const make = Effect.gen(function* makeJobs() {
+  const downloads = yield* Downloads;
+  const inbox = yield* Inbox;
+  const live = yield* Live;
+  const session = yield* Session;
+  const store = yield* JobStore;
+  const uploads = yield* Uploads;
+  const fibers = yield* FiberMap.make<number>();
+  // Starting, stopping and acting on jobs never overlap, so a job never has
+  // two runs and an action never meets a half-started one.
+  const turn = yield* Semaphore.make(1);
+
+  const attempt = (job: JobRow) => {
+    const { cancel, run } = job.kind === "upload" ? uploads : downloads;
+    return job.state === "cancelling"
+      ? Effect.andThen(
+          cancel(job),
+          Effect.sync(() => {
+            store.remove(job.key);
+          }),
+        )
+      : Effect.andThen(
+          run(job),
+          Effect.sync(() => {
+            store.setState(job.key, "done");
+          }),
+        );
+  };
+
+  // One job until it is done, cancelled or needs a person. Waiting for the
+  // network is not failing, so nothing here counts those attempts.
+  const supervise = (key: number, account: UserId) =>
+    Effect.gen(function* supervise() {
+      let misses = 0;
+      let refusals = 0;
+      for (;;) {
+        const job = store.job(key, account);
+        if (job === undefined) {
+          return;
+        }
+        const before = live.confirmedSoFar(key);
+        const result = yield* Effect.result(attempt(job));
+        if (Result.isSuccess(result)) {
+          return;
+        }
+        const trouble = result.failure;
+        if (Predicate.isTagged(trouble, "SessionEnded")) {
+          return;
+        }
+        if (live.confirmedSoFar(key) > before) {
+          misses = 0;
+          refusals = 0;
+        }
+        if (Predicate.isTagged(trouble, "Blocked")) {
+          const { file, problem } = trouble;
+          if (!passing.has(problem)) {
+            store.stop(key, problem, file);
+            return;
+          }
+          live.show(key, JobState.cases.Stopped.make({ file, problem }));
+          yield* Effect.sleep(LONGEST_WAIT);
+          continue;
+        }
+        if (trouble.reason === "refused") {
+          refusals += 1;
+          if (refusals >= REFUSALS) {
+            store.stop(key, "refused", null);
+            return;
+          }
+        } else {
+          live.show(key, JobState.cases.Waiting.make({ reason: trouble.reason }));
+        }
+        yield* Effect.sleep(Duration.min(Duration.seconds(2 ** misses), LONGEST_WAIT));
+        misses += 1;
+      }
+    }).pipe(
+      // A state this app doesn't understand: keep the rows, stop, say so. Only
+      // the kind of failure is logged, because messages carry paths. If even
+      // the row can't be written, the engine ends and main restarts it.
+      Effect.catchDefect((defect) =>
+        Effect.andThen(
+          Effect.logError(
+            "a job stopped on a defect",
+            Cause.prettyErrors(Cause.die(defect))[0]?.name,
+          ),
+          Effect.sync(() => {
+            store.stop(key, "unknown", null);
+          }),
+        ),
+      ),
+      Effect.ensuring(
+        Effect.sync(() => {
+          live.forget(key);
+        }),
+      ),
+    );
+
+  /** Starts or restarts a job from its rows, once its last run has let go. */
+  const start = (key: number, account: UserId) =>
+    Effect.andThen(
+      FiberMap.remove(fibers, key),
+      FiberMap.run(fibers, key, supervise(key, account)),
+    );
+
+  const startAll = (account: UserId) =>
+    Effect.forEach(
+      store.jobs(account).filter(({ state }) => state === "active" || state === "cancelling"),
+      ({ key }) => start(key, account),
+      { discard: true },
+    );
+
+  // Jobs belong to an account. When it leaves, its jobs stop where they stand,
+  // and nobody else sees or continues them.
+  yield* session.changes.pipe(
+    Stream.map(Option.map(({ principal }) => principal.id)),
+    Stream.changes,
+    Stream.runForEach((account) =>
+      turn.withPermit(
+        Effect.gen(function* follow() {
+          yield* FiberMap.clear(fibers);
+          if (Option.isSome(account)) {
+            yield* startAll(account.value);
+          }
+          live.changed();
+        }),
+      ),
+    ),
+    Effect.forkScoped,
+  );
+
+  const stateOf = (job: JobRow): JobState => {
+    switch (job.state) {
+      case "active": {
+        return live.state(job.key);
+      }
+      case "cancelling": {
+        return JobState.cases.Cancelling.make({});
+      }
+      case "done": {
+        return JobState.cases.Done.make({});
+      }
+      case "paused": {
+        return JobState.cases.Paused.make({});
+      }
+      case "stopped": {
+        return JobState.cases.Stopped.make({
+          file: job.problem_file,
+          problem: job.problem ?? "unknown",
+        });
+      }
+    }
+  };
+
+  const summary = (job: JobRow): Job => ({
+    ...store.totals(job),
+    folder: job.folder === null ? null : nameOf(job.folder),
+    key: job.key,
+    kind: job.kind,
+    people: job.sender === null ? job.people.map(({ name }) => name) : [job.sender],
+    state: stateOf(job),
+    title: job.title,
+  });
+
+  // Newest first. Everything unfinished shows; finished ones only lately.
+  const status = Effect.gen(function* status() {
+    const principal = yield* session.principal;
+    const rows = Option.match(principal, { onNone: () => [], onSome: ({ id }) => store.jobs(id) });
+    let done = 0;
+    const listed = rows.filter((job) => job.state !== "done" || (done += 1) <= LISTED_DONE);
+    // A delivery that is a job here has its own row already.
+    const taken = new Set(
+      listed.flatMap(({ delivery, kind }) => (kind === "download" ? [delivery] : [])),
+    );
+    const waiting = Option.map(yield* inbox.latest, (deliveries) =>
+      deliveries.map(
+        ({ expiresAt, fileCount, filesSaved, id, senderName, status: at, title, totalBytes }) => ({
+          bytes: totalBytes,
+          expiresAt: expiresAt === null ? null : expiresAt.getTime(),
+          fileCount,
+          filesSaved,
+          id,
+          ready: at === "ready",
+          sender: senderName,
+          taken: taken.has(id),
+          title,
+        }),
+      ),
+    );
+    return {
+      inbox: Option.getOrNull(waiting),
+      jobs: listed.map(summary),
+      signedIn: Option.isSome(principal),
+    } satisfies EngineStatus;
+  });
+
+  /** Runs with a job of whoever is signed in. Anyone else's reads as none. */
+  const withJob = <A, E>(key: number, use: (job: JobRow) => Effect.Effect<A, E>) =>
+    Effect.flatMap(session.principal, (principal) => {
+      const job = Option.isSome(principal) ? store.job(key, principal.value.id) : undefined;
+      return job === undefined ? Effect.void : use(job);
+    });
+
+  return {
+    act: (key: number, action: JobAction) =>
+      withJob(key, (job) =>
+        Effect.gen(function* act() {
+          if (action === "pause") {
+            if (job.state === "active") {
+              yield* FiberMap.remove(fibers, key);
+              // The run may have ended first.
+              if (store.job(key, job.account)?.state === "active") {
+                store.setState(key, "paused");
+              }
+            }
+          } else if (action === "cancel") {
+            yield* FiberMap.remove(fibers, key);
+            // A finished delivery leaves this list; it stays with its people.
+            if (store.job(key, job.account)?.state === "done") {
+              store.remove(key);
+            } else {
+              store.setState(key, "cancelling");
+              yield* start(key, job.account);
+            }
+            // A whole object storage changed can't be replaced, only cancelled.
+            // A download that arrived damaged can be fetched again.
+          } else if (
+            job.state !== "done" &&
+            job.state !== "cancelling" &&
+            (job.kind === "download" || job.problem !== "corrupt")
+          ) {
+            if (action === "retry") {
+              store.restartGone(key);
+            }
+            store.setState(key, "active");
+            yield* start(key, job.account);
+          }
+          live.changed();
+        }).pipe(turn.withPermits(1)),
+      ),
+    link: (key: number) => withJob(key, (job) => Effect.succeed(job.link)),
+    /** Runs a job that was just stored. */
+    start: (key: number) => withJob(key, (job) => turn.withPermit(start(key, job.account))),
+    /** How everything stands, now and after each change. One reader: main. */
+    status: Stream.concat(
+      Stream.fromEffect(status),
+      Stream.fromQueue(live.pulse).pipe(
+        Stream.flatMap(() =>
+          Stream.concat(
+            Stream.fromEffect(status),
+            Stream.fromEffectDrain(Effect.sleep(REPORT_GAP)),
+          ),
+        ),
+      ),
+    ),
+    /**
+     * Looks again now instead of at the next try. After a sleep every open
+     * connection is suspect, so `fresh` restarts what is moving too.
+     */
+    wake: (fresh: boolean) =>
+      Effect.flatMap(
+        session.principal,
+        Option.match({
+          onNone: () => Effect.void,
+          onSome: ({ id }) =>
+            turn.withPermit(
+              Effect.forEach(
+                store
+                  .jobs(id)
+                  .filter(
+                    ({ key, state }) =>
+                      (state === "active" || state === "cancelling") &&
+                      (fresh || JobState.isAnyOf(["Stopped", "Waiting"])(live.state(key))),
+                  ),
+                ({ key }) => start(key, id),
+                { discard: true },
+              ),
+            ),
+        }),
+      ),
+    /** Where a download landed, for the file manager. */
+    where: (key: number) => withJob(key, downloads.where),
+  };
+});
+
+/** Runs every job of the signed-in account and says how each one stands. */
+export class Jobs extends Context.Service<Jobs, Effect.Success<typeof make>>()(
+  "tranzfer/desktop/Jobs",
+) {
+  static readonly layer = Layer.effect(Jobs, make);
+}

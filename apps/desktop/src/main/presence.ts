@@ -1,0 +1,87 @@
+import { Notification, powerSaveBlocker } from "electron";
+
+import { JobState } from "../shared/transfers";
+import type { Arrival, Job } from "../shared/transfers";
+
+// What the app says and does outside its window.
+
+const isWorking = JobState.isAnyOf(["Checking", "Finishing", "Moving"]);
+
+/** One line for the tray: how much of everything unfinished is confirmed. */
+export const trayWords = (jobs: readonly Job[]) => {
+  const moving = jobs.filter(({ state }) => isWorking(state));
+  if (moving.length > 0) {
+    const bytes = moving.reduce((total, job) => total + job.bytes, 0);
+    const confirmed = moving.reduce((total, job) => total + job.confirmed, 0);
+    const percent = bytes === 0 ? 0 : Math.floor((confirmed / bytes) * 100);
+    return `${moving.length === 1 ? "1 delivery" : `${moving.length} deliveries`} moving, ${percent}%`;
+  }
+  if (jobs.some(({ state }) => JobState.guards.Stopped(state))) {
+    return "A delivery needs you";
+  }
+  if (jobs.some(({ state }) => JobState.guards.Waiting(state))) {
+    return "Waiting for the connection";
+  }
+  return "Nothing moving";
+};
+
+const notify = (title: string, body: string, open: () => void) => {
+  if (Notification.isSupported()) {
+    const notification = new Notification({ body, title });
+    notification.on("click", open);
+    notification.show();
+  }
+};
+
+/** Tells the person about deliveries that became ready since the last look. */
+export const announceArrivals = (
+  before: readonly Arrival[] | null,
+  now: readonly Arrival[] | null,
+  open: () => void,
+) => {
+  // What was there when the app first looked is old news.
+  if (before === null || now === null) {
+    return;
+  }
+  const known = new Set(before.flatMap(({ id, ready }) => (ready ? [id] : [])));
+  for (const { filesSaved, id, ready, sender, title } of now) {
+    if (ready && filesSaved === 0 && !known.has(id)) {
+      notify(title, `From ${sender}. It's ready to download.`, open);
+    }
+  }
+};
+
+/** Tells the person about jobs that finished or stopped since the last look. */
+export const announce = (before: readonly Job[], now: readonly Job[], open: () => void) => {
+  const last = new Map(before.map((job) => [job.key, job.state]));
+  for (const { folder, key, state, title } of now) {
+    const was = last.get(key);
+    // A job this app start hasn't shown yet is old news.
+    if (was === undefined || JobState.isAnyOf([state._tag])(was)) {
+      continue;
+    }
+    const body = JobState.guards.Done(state)
+      ? folder === null
+        ? "Sent. It's ready to download."
+        : `Saved in ${folder}.`
+      : JobState.guards.Stopped(state)
+        ? "This delivery stopped and needs you."
+        : undefined;
+    if (body !== undefined) {
+      notify(title, body, open);
+    }
+  }
+};
+
+let blocker: number | undefined;
+
+/** Keeps the computer awake while bytes move, are checked or are being finished, and no longer. */
+export const keepAwake = (jobs: readonly Job[]) => {
+  const working = jobs.some(({ state }) => isWorking(state));
+  if (working && blocker === undefined) {
+    blocker = powerSaveBlocker.start("prevent-app-suspension");
+  } else if (!working && blocker !== undefined) {
+    powerSaveBlocker.stop(blocker);
+    blocker = undefined;
+  }
+};

@@ -1,0 +1,85 @@
+import { confirmedSpeed } from "@tranzfer/upload-core";
+import * as Context from "effect/Context";
+import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
+import * as Queue from "effect/Queue";
+
+import { JobState } from "../shared/transfers";
+
+interface Running {
+  /** Confirmed by this process, for the speed and to tell progress from none. */
+  confirmed: number;
+  inFlight: number;
+  samples: { at: number; confirmed: number }[];
+  speed: number;
+  state: JobState;
+}
+
+const starting = (): Running => ({
+  confirmed: 0,
+  inFlight: 0,
+  samples: [],
+  speed: 0,
+  state: JobState.cases.Moving.make({ bytesPerSecond: 0, inFlight: 0 }),
+});
+
+const make = Effect.gen(function* makeLive() {
+  const jobs = new Map<number, Running>();
+  const pulse = yield* Queue.sliding<void>(1);
+  const changed = () => {
+    Queue.offerUnsafe(pulse, undefined);
+  };
+  const of = (key: number) => {
+    const known = jobs.get(key) ?? starting();
+    jobs.set(key, known);
+    return known;
+  };
+  return {
+    changed,
+    /** Bytes the other end confirmed, or that are safe on this disk. */
+    confirmed: (key: number, bytes: number) => {
+      const job = of(key);
+      job.confirmed += bytes;
+      job.speed = confirmedSpeed(job.samples, job.confirmed);
+      changed();
+    },
+    confirmedSoFar: (key: number) => jobs.get(key)?.confirmed ?? 0,
+    forget: (key: number) => {
+      jobs.delete(key);
+      changed();
+    },
+    /** Bytes handed to the network, or taken back with a negative count. */
+    inFlight: (key: number, bytes: number) => {
+      const job = of(key);
+      if (job.samples.length === 0) {
+        job.samples.push({ at: Date.now(), confirmed: job.confirmed });
+      }
+      job.inFlight = Math.max(job.inFlight + bytes, 0);
+      changed();
+    },
+    pulse,
+    show: (key: number, state: JobState) => {
+      const job = of(key);
+      job.state = state;
+      if (!JobState.guards.Moving(state)) {
+        // The next bytes measure speed afresh.
+        job.samples = [];
+        job.speed = 0;
+      }
+      changed();
+    },
+    state: (key: number): JobState => {
+      const job = jobs.get(key) ?? starting();
+      return JobState.guards.Moving(job.state)
+        ? JobState.cases.Moving.make({ bytesPerSecond: job.speed, inFlight: job.inFlight })
+        : job.state;
+    },
+  };
+});
+
+/** What running jobs are doing this second. Losing it loses nothing: the rows hold the rest. */
+export class Live extends Context.Service<Live, Effect.Success<typeof make>>()(
+  "tranzfer/desktop/Live",
+) {
+  static readonly layer = Layer.effect(Live, make);
+}
