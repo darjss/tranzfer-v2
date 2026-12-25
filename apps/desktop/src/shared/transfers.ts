@@ -2,6 +2,7 @@ import { ConnectionId, DeliveryId, DeliveryRefusal } from "@tranzfer/contracts";
 import * as Schema from "effect/Schema";
 
 import { Pace } from "./pace";
+import { ProjectReport, ScanProgress } from "./projects";
 
 /**
  * Why a job waits for a person. The renderer owns the words and the next step.
@@ -133,11 +134,11 @@ export type JobAction = typeof JobAction.Type;
 export const Person = Schema.Struct({ id: ConnectionId, name: Schema.String });
 export type Person = typeof Person.Type;
 
-/** The picked files can't be sent: a rule of the contract, or nothing readable in them. */
+/** The picked files can't be sent: a rule of the contract, nothing readable in them, or not what was listed. */
 export class CannotSend extends Schema.TaggedError<CannotSend, { readonly brand: unique symbol }>()(
   "CannotSend",
   {
-    reason: Schema.Union([DeliveryRefusal, Schema.Literals(["empty", "unreadable"])]),
+    reason: Schema.Union([DeliveryRefusal, Schema.Literals(["changed", "empty", "unreadable"])]),
   },
 ) {}
 
@@ -153,14 +154,28 @@ export const Picked = Schema.Struct({
 });
 export type Picked = typeof Picked.Type;
 
-/** The send form. Main keeps the paths; the window sees only what they add up to. */
+/** What a pick with a project in it adds up to, without what still needs a yes. */
+export const Scanned = Schema.Struct({ ...Picked.fields, project: ProjectReport });
+export type Scanned = typeof Scanned.Type;
+
+/**
+ * The send form. Main keeps the paths; the window sees what they add up to, and
+ * with a project in it every file, because somebody has to agree to them.
+ */
 export const Draft = Schema.TaggedUnion({
-  Reading: {},
+  Reading: { progress: Schema.NullOr(ScanProgress) },
   /** `people` is null when Tranzfer couldn't be asked. */
   Ready: {
     ...Picked.fields,
+    /** The project is being looked at again, after somebody said where files are. */
+    looking: Schema.NullOr(ScanProgress),
     people: Schema.NullOr(Schema.Array(Person)),
+    project: Schema.NullOr(ProjectReport),
+    /** A DaVinci Resolve project is among the files, which we can't read. */
+    resolve: Schema.Boolean,
     sending: Schema.Boolean,
+    /** Why the last try to send it didn't work. */
+    trouble: Schema.NullOr(CannotSend.fields.reason),
   },
   Refused: { reason: CannotSend.fields.reason },
 });

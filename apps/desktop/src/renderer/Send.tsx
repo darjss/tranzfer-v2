@@ -3,10 +3,13 @@ import { defaultRetentionDays, RetentionDays } from "@tranzfer/contracts";
 import { createSignal, For, Match, Show, Switch } from "solid-js";
 import { css } from "styled-system/css";
 
+import { agreed } from "../shared/projects";
 import { Intent } from "../shared/snapshot";
 import { Draft } from "../shared/transfers";
 import { Button } from "./Button";
 import { NeededBy } from "./NeededBy";
+import { Project } from "./Project";
+import { scanWords } from "./project-words";
 import { bytes, cannotSendWords, files, promiseWords } from "./words";
 
 const quiet = css({ color: "mut", textStyle: "sm" });
@@ -37,19 +40,98 @@ const Form = (props: { draft: typeof Draft.cases.Ready.Type; send: (intent: Inte
   const [chosen, setChosen] = createSignal<readonly ConnectionId[]>([]);
   const [days, setDays] = createSignal<RetentionDays>(defaultRetentionDays);
   const [neededBy, setNeededBy] = createSignal<number | null>(null);
+  // By where the files are, so a new look at the project can't move a yes to another file.
+  const [approved, setApproved] = createSignal<readonly string[]>([]);
+  const [onlyProject, setOnlyProject] = createSignal(false);
+  const project = () => props.draft.project;
+  const listed = () => agreed(project()?.files ?? [], approved(), onlyProject());
+  const totals = () =>
+    project() === null
+      ? props.draft
+      : {
+          bytes: listed().reduce((sum, { size }) => sum + size, 0),
+          fileCount: listed().length,
+        };
+  const busy = () => props.draft.sending || props.draft.looking !== null;
+  const lacking = () => (onlyProject() ? 0 : (project()?.missingCount ?? 0));
+  const sendWords = () => {
+    if (props.draft.sending) {
+      return "Reading the files…";
+    }
+    return lacking() === 0 ? "Send" : `Send without ${lacking() === 1 ? "it" : "them"}`;
+  };
+  // The engine worked it out for what it listed, not for what somebody added or left out.
+  const arrival = () => (totals().bytes === props.draft.bytes ? props.draft.arrival : null);
   return (
     <>
       <h2 class={css({ fontSize: "17", fontWeight: "semibold", overflowWrap: "anywhere" })}>
         {props.draft.title}
       </h2>
       <p class={css({ color: "mut", fontFamily: "mono", fontSize: "13" })}>
-        {files(props.draft.fileCount)} · {bytes(props.draft.bytes)}
+        {files(totals().fileCount)} · {bytes(totals().bytes)}
       </p>
       <Show when={props.draft.skipped > 0}>
         <p class={quiet}>
           {props.draft.skipped === 1 ? "1 shortcut" : `${props.draft.skipped} shortcuts`} won't be
           sent, only the files themselves.
         </p>
+      </Show>
+      <Show when={props.draft.trouble}>
+        {(reason) => (
+          <p
+            class={css({ color: "rust", mt: "3", overflowWrap: "anywhere", textStyle: "sm" })}
+            role="alert"
+          >
+            {cannotSendWords(reason())}
+          </p>
+        )}
+      </Show>
+      <Show when={props.draft.resolve}>
+        <p class={css({ mt: "3", textStyle: "sm" })}>
+          We can't read DaVinci Resolve projects yet, so this sends the project file without its
+          media. Send the project's media folder as well: drop both here together.
+        </p>
+      </Show>
+      <Show when={project()}>
+        {(report) => (
+          <>
+            <Show when={report().names.length > 0}>
+              <label
+                class={css({
+                  alignItems: "center",
+                  display: "flex",
+                  gap: "2",
+                  mt: "2",
+                  textStyle: "sm",
+                })}
+              >
+                <input
+                  checked={onlyProject()}
+                  class={css({ accentColor: "blue" })}
+                  onChange={(event) => {
+                    setOnlyProject(event.currentTarget.checked);
+                  }}
+                  type="checkbox"
+                />
+                Send only the project file, without its media
+              </label>
+            </Show>
+            <Show when={!onlyProject()}>
+              <Project
+                approve={(source, yes) => {
+                  setApproved((sources) =>
+                    yes ? [...sources, source] : sources.filter((other) => other !== source),
+                  );
+                }}
+                approved={approved()}
+                busy={busy()}
+                files={listed()}
+                report={report()}
+                send={props.send}
+              />
+            </Show>
+          </>
+        )}
       </Show>
       <Show
         when={props.draft.people}
@@ -115,7 +197,7 @@ const Form = (props: { draft: typeof Draft.cases.Ready.Type; send: (intent: Inte
           }}
         />
         <p class={css({ color: "mut", mt: "1", textStyle: "sm" })}>
-          {promiseWords(props.draft.arrival, neededBy())}
+          {promiseWords(arrival(), neededBy())}
         </p>
       </div>
       <p class={css({ color: "mut", mt: "2", textStyle: "sm" })}>
@@ -123,21 +205,30 @@ const Form = (props: { draft: typeof Draft.cases.Ready.Type; send: (intent: Inte
           ? "It lands in their inbox. You also get a link to share."
           : "You get a link to share."}
       </p>
+      <Show when={props.draft.looking}>
+        {(progress) => (
+          <p class={[quiet, css({ mt: "3" })]} role="status">
+            {scanWords(progress())}
+          </p>
+        )}
+      </Show>
       <div class={row}>
         <Button
-          disabled={props.draft.sending}
+          disabled={busy() || (!onlyProject() && (project()?.refusal ?? null) !== null)}
           look="fill"
           onClick={() => {
             props.send(
               Intent.cases.Send.make({
+                approved: approved(),
                 neededBy: neededBy(),
+                onlyProject: onlyProject(),
                 people: chosen(),
                 retentionDays: days(),
               }),
             );
           }}
         >
-          {props.draft.sending ? "Reading the files…" : "Send"}
+          {sendWords()}
         </Button>
         <Button
           disabled={props.draft.sending}
@@ -161,6 +252,8 @@ export const Send = (props: {
 }) => {
   const ready = () =>
     props.draft !== null && Draft.guards.Ready(props.draft) ? props.draft : undefined;
+  const reading = () =>
+    props.draft !== null && Draft.guards.Reading(props.draft) ? props.draft : undefined;
   const refused = () =>
     props.draft !== null && Draft.guards.Refused(props.draft) ? props.draft : undefined;
   return (
@@ -187,8 +280,27 @@ export const Send = (props: {
         }
       >
         <Match when={ready()}>{(draft) => <Form draft={draft()} send={props.send} />}</Match>
-        <Match when={props.draft !== null && Draft.guards.Reading(props.draft)}>
-          <p role="status">Looking at what you picked…</p>
+        <Match when={reading()}>
+          {(draft) => (
+            <>
+              <p class={css({ overflowWrap: "anywhere" })} role="status">
+                {(() => {
+                  const { progress } = draft();
+                  return progress === null ? "Looking at what you picked…" : scanWords(progress);
+                })()}
+              </p>
+              <div class={row}>
+                <Button
+                  look="outline"
+                  onClick={() => {
+                    props.send(Intent.cases.DropDraft.make({}));
+                  }}
+                >
+                  Cancel
+                </Button>
+              </div>
+            </>
+          )}
         </Match>
         <Match when={refused()}>
           {(draft) => (

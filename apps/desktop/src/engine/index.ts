@@ -14,6 +14,8 @@ import * as RpcServer from "effect/rpc/RpcServer";
 
 import type { CardReport } from "../shared/cards";
 import { EngineRpc, Unreachable } from "../shared/engine-rpc";
+import type { ScanProgress } from "../shared/projects";
+import type { CannotSend, Scanned } from "../shared/transfers";
 import { copyCard } from "./cards/copy-card";
 import { disksOf } from "./cards/drives";
 import { Downloads } from "./downloads";
@@ -23,6 +25,7 @@ import { Jobs } from "./jobs";
 import { Live } from "./live";
 import { LocalDatabase } from "./local-database";
 import { Pace } from "./pace";
+import { scan } from "./projects/scan";
 import { Server } from "./server";
 import { Session } from "./session";
 import { inspect } from "./source";
@@ -32,6 +35,7 @@ import { Uploads } from "./uploads";
 const [origin = "", dataDir = "", version = ""] = process.argv.slice(2);
 
 const CARD_REPORT_GAP = "250 millis";
+const SCAN_REPORT_GAP = "100 millis";
 
 const Handlers = EngineRpc.toLayer(
   Effect.gen(function* engineHandlers() {
@@ -127,9 +131,33 @@ const Handlers = EngineRpc.toLayer(
           ),
           Effect.tap(({ principal }) => current.begin(principal, session)),
         ),
+      ScanProject: ({ help, paths }) =>
+        Stream.callback<ScanProgress | Scanned, CannotSend>(
+          (queue) =>
+            scan(paths, help, (progress) => {
+              Queue.offerUnsafe(queue, progress);
+            }).pipe(
+              Effect.bind("arrival", ({ bytes }) => jobs.quote(bytes)),
+              Effect.tap((result) => Queue.offer(queue, result)),
+              Effect.andThen(Queue.end(queue)),
+            ),
+          { bufferSize: 1, strategy: "sliding" },
+        ).pipe(
+          Stream.flatMap((report) =>
+            Stream.concat(
+              Stream.succeed(report),
+              Stream.fromEffectDrain(Effect.sleep(SCAN_REPORT_GAP)),
+            ),
+          ),
+        ),
       Send: ({ neededBy, paths, people, retentionDays }) =>
         Effect.flatMap(
           uploads.send(paths, people, retentionDays, neededBy),
+          Option.match({ onNone: () => Effect.void, onSome: jobs.start }),
+        ),
+      SendListed: ({ files, neededBy, people, retentionDays }) =>
+        Effect.flatMap(
+          uploads.sendListed(files, people, retentionDays, neededBy),
           Option.match({ onNone: () => Effect.void, onSome: jobs.start }),
         ),
       SetLimits: ({ change }) => jobs.setLimits(change),

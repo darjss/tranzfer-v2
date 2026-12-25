@@ -1,4 +1,5 @@
 import {
+  checkFiles,
   defaultRetentionDays,
   DeliveryId,
   isSinglePut,
@@ -8,6 +9,7 @@ import {
 } from "@tranzfer/contracts";
 import type { Delivery, RetentionDays, SignedUrl } from "@tranzfer/contracts";
 import {
+  deliveryTitle,
   fingerprint,
   listRemoteParts,
   retryWhileNotUploaded,
@@ -18,14 +20,15 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 
-import { JobState } from "../shared/transfers";
+import { JobState, CannotSend } from "../shared/transfers";
+import type { ListedFile } from "../shared/projects";
 import type { Person, Problem } from "../shared/transfers";
 import { JobStore } from "./job-store";
-import type { JobRow, UploadFile } from "./job-store";
+import type { JobRow, NewUploadFile, UploadFile } from "./job-store";
 import { Live } from "./live";
 import { Pace } from "./pace";
 import { Session } from "./session";
-import { bodyOf, identify, inspect, openSource } from "./source";
+import { bodyOf, identify, identifyListed, inspect, openSource } from "./source";
 import type { Source } from "./source";
 import { answered, Blocked, eachOf, retryQuickly, Stalled } from "./trouble";
 import { watched } from "./watched";
@@ -219,7 +222,9 @@ const make = Effect.gen(function* makeUploads() {
     return new Set(listed.map(({ partNumber }) => partNumber));
   });
 
-  const beginMultipart = Effect.fn("Uploads.begin")(function* beginMultipart(file: UploadFile) {
+  const beginMultipart = Effect.fn("Uploads.beginMultipart")(function* beginMultipart(
+    file: UploadFile,
+  ) {
     const signed = yield* sign(file, UploadRequest.cases.Create.make({}));
     const answer = yield* watched(async (signal) => {
       const response = await fetch(signed.url, { headers: signed.headers, method: "POST", signal });
@@ -376,6 +381,33 @@ const make = Effect.gen(function* makeUploads() {
     store.created(job, delivery);
   });
 
+  /** Stores a new job. Nothing has left this computer when it returns. */
+  const begin = Effect.fn("Uploads.begin")(function* begin(
+    files: Effect.Effect<readonly NewUploadFile[], CannotSend>,
+    title: string,
+    people: readonly Person[],
+    retentionDays: RetentionDays,
+    neededBy: number | null,
+  ) {
+    const principal = yield* session.principal;
+    if (Option.isNone(principal)) {
+      return Option.none<number>();
+    }
+    const identified = yield* files;
+    const delivery = DeliveryId.make(crypto.randomUUID());
+    return Option.some(
+      store.addUpload(
+        principal.value.id,
+        delivery,
+        title,
+        people,
+        retentionDays,
+        neededBy,
+        identified,
+      ),
+    );
+  });
+
   return {
     /** Ends the delivery on the server, which aborts what storage holds of it. */
     cancel: (job: JobRow) =>
@@ -411,31 +443,28 @@ const make = Effect.gen(function* makeUploads() {
       }
     }),
 
-    /** Stores a new job. Nothing has left this computer when it returns. */
+    /** Sends what the picked paths hold. */
     send: Effect.fn("Uploads.send")(function* send(
       paths: readonly string[],
       people: readonly Person[],
       retentionDays: RetentionDays,
       neededBy: number | null,
     ) {
-      const principal = yield* session.principal;
-      if (Option.isNone(principal)) {
-        return Option.none<number>();
-      }
       const { files, title } = yield* inspect(paths);
-      const identified = yield* Effect.forEach(files, identify, { concurrency: FINGERPRINTS });
-      const delivery = DeliveryId.make(crypto.randomUUID());
-      return Option.some(
-        store.addUpload(
-          principal.value.id,
-          delivery,
-          title,
-          people,
-          retentionDays,
-          neededBy,
-          identified,
-        ),
-      );
+      const identified = Effect.forEach(files, identify, { concurrency: FINGERPRINTS });
+      return yield* begin(identified, title, people, retentionDays, neededBy);
+    }),
+
+    /** Sends exactly these files, or none if one isn't what it was in the list. */
+    sendListed: Effect.fn("Uploads.sendListed")(function* sendListed(
+      files: readonly ListedFile[],
+      people: readonly Person[],
+      retentionDays: RetentionDays,
+      neededBy: number | null,
+    ) {
+      yield* Effect.mapError(checkFiles(files), ({ reason }) => new CannotSend({ reason }));
+      const identified = Effect.forEach(files, identifyListed, { concurrency: FINGERPRINTS });
+      return yield* begin(identified, deliveryTitle(files), people, retentionDays, neededBy);
     }),
   };
 });

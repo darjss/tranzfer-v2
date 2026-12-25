@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { open, readdir, stat } from "node:fs/promises";
+import { open, readdir, realpath, stat } from "node:fs/promises";
 import type { FileHandle } from "node:fs/promises";
 import { basename, join, resolve } from "node:path";
 
@@ -10,6 +10,7 @@ import type { FileSource } from "@tranzfer/upload-core";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 
+import type { ListedFile } from "../shared/projects";
 import { CannotSend } from "../shared/transfers";
 import type { Problem } from "../shared/transfers";
 import type { NewUploadFile } from "./job-store";
@@ -135,7 +136,7 @@ interface Found {
 }
 
 /** Every file under the picked paths. A folder keeps its own name in front. */
-const find = async (paths: readonly string[]): Promise<Found> => {
+export const find = async (paths: readonly string[]): Promise<Found> => {
   const files: Found["files"] = [];
   let bytes = 0;
   let skipped = 0;
@@ -210,3 +211,19 @@ export const identify = ({ path, source }: Found["files"][number]) =>
     Effect.scoped,
     Effect.mapError(() => new CannotSend({ reason: "unreadable" })),
   );
+
+/** The same for a file somebody agreed to send, which it still has to be. */
+export const identifyListed = Effect.fn("Source.identifyListed")(
+  function* identifyListed(file: ListedFile) {
+    const real = yield* Effect.tryPromise({
+      catch: deviceFailed,
+      try: async () => await realpath(file.source),
+    });
+    const found = yield* identify(file);
+    if (real !== file.source || found.size !== file.size || found.modifiedAt !== file.modifiedAt) {
+      return yield* new CannotSend({ reason: "changed" });
+    }
+    return found;
+  },
+  Effect.mapError(() => new CannotSend({ reason: "changed" })),
+);
