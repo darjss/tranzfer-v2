@@ -6,15 +6,17 @@ import {
   Api,
   Authenticated,
   CurrentPrincipal,
+  LinkExpired,
   LinkLocked,
   DeliveryId,
+  LinkNotFound,
   LinkToken,
   TransferId,
   UnlockToken,
   UserId,
   WrongPassword,
 } from "@tranzfer/contracts";
-import type { SharedDelivery } from "@tranzfer/contracts";
+import type { LinkAsk, SharedDelivery } from "@tranzfer/contracts";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as ManagedRuntime from "effect/ManagedRuntime";
@@ -53,7 +55,9 @@ const bytesOf = (path: string) =>
 
 const sharedFile = (path: string, size: number) => ({ path, size, url: `https://r2.test/${path}` });
 
+const SHARED_ID = DeliveryId.make(crypto.randomUUID());
 const delivery: SharedDelivery = {
+  deliveryId: SHARED_ID,
   expiresAt: new Date("2026-10-12T08:00:00Z"),
   files: [...source].map(([path, size]) => sharedFile(path, size)),
   note: "",
@@ -122,7 +126,14 @@ const inboxFiles = delivery.files.map(({ path, size }) => ({
 }));
 const inboxPath = (id: TransferId) => inboxFiles.find((file) => file.id === id)?.path ?? "";
 
-const makeWorld = (options: { locked?: boolean } = {}) => {
+const makeWorld = (
+  options: {
+    locked?: boolean;
+    // What the link opens to, for a link its sender may have revived.
+    shared?: () => Effect.Effect<SharedDelivery, LinkExpired | LinkNotFound>;
+  } = {},
+) => {
+  const asked: LinkAsk[] = [];
   const reports: string[] = [];
   // The unlock each call carried, in order.
   const opens: (string | undefined)[] = [];
@@ -134,7 +145,11 @@ const makeWorld = (options: { locked?: boolean } = {}) => {
       Api.toLayer(
         Api.of({
           AcceptConnection: () => Effect.die("unused"),
-          AskForLink: () => Effect.die("unused"),
+          AskForLink: (input) =>
+            Effect.sync(() => {
+              asked.push(input);
+              return { willEmail: input.email !== null };
+            }),
           BlockConnection: () => Effect.die("unused"),
           CancelDelivery: () => Effect.die("unused"),
           ClearDeliveries: () => Effect.die("unused"),
@@ -160,11 +175,12 @@ const makeWorld = (options: { locked?: boolean } = {}) => {
           OpenBillingPortal: () => Effect.die("unused"),
           OpenFileRequest: () => Effect.die("unused"),
           OpenLink: ({ unlock }) =>
-            Effect.suspend(() => {
+            Effect.gen(function* fakeOpen() {
               opens.push(unlock);
-              return options.locked === true && unlock !== UNLOCK
-                ? Effect.fail(new LinkLocked({ senderName: "Sender" }))
-                : Effect.succeed(delivery);
+              if (options.locked === true && unlock !== UNLOCK) {
+                return yield* new LinkLocked({ senderName: "Sender" });
+              }
+              return options.shared === undefined ? delivery : yield* options.shared();
             }),
           RedeemCode: () => Effect.die("unused"),
           RemoveConnection: () => Effect.die("unused"),
@@ -235,6 +251,7 @@ const makeWorld = (options: { locked?: boolean } = {}) => {
     HttpServerRequest.fromWeb(new Request("http://test/rpc")),
   );
   return {
+    asked,
     opens,
     reportUnlocks,
     reports,
@@ -266,7 +283,7 @@ describe("SaveAll", () => {
       disk.files.set("Card/A001/clip1.mov", bytesOf("Card/A001/clip1.mov"));
       disk.files.set("Card/A001/clip2.mov", bytesOf("Card/A001/clip2.mov").slice(0, 2000));
       const deliveryId = DeliveryId.make(crypto.randomUUID());
-      remembered.set(viaLink ? TOKEN : deliveryId, {
+      remembered.set(viaLink ? SHARED_ID : deliveryId, {
         names: new Map([...source.keys()].map((path) => [path, path])),
         root: disk.root,
       });
@@ -380,6 +397,128 @@ describe("SaveAll", () => {
     expect(Object.fromEntries(disk.files)).toEqual(expected);
     expect(asked).toHaveLength(source.size);
     await runtime.dispose();
+  });
+
+  // Ways a revived link could mix old and new bytes: a full-size old file
+  // counts as saved, a half-saved one gets the new file's tail, and a save
+  // that is running when the files change carries on with the new URLs.
+  it("never continues a file saved before the link was revived", async () => {
+    const disk = makeDisk();
+    const old = new Map([
+      ["Card/A001/clip1.mov", new Uint8Array(3000).fill(1)],
+      ["Card/A001/clip2.mov", new Uint8Array(2000).fill(2)],
+    ]);
+    for (const [path, content] of old) {
+      disk.files.set(path, content);
+    }
+    remembered.set(SHARED_ID, {
+      names: new Map([...source.keys()].map((path) => [path, path])),
+      root: disk.root,
+    });
+    window.showDirectoryPicker = async () => await Promise.resolve(disk.root);
+    vi.spyOn(globalThis, "fetch").mockImplementation(
+      async (input) =>
+        await Promise.resolve(
+          new Response(bytesOf(new Request(input).url.replace("https://r2.test/", ""))),
+        ),
+    );
+    const revived = { ...delivery, deliveryId: DeliveryId.make(crypto.randomUUID()) };
+    const { runtime } = makeWorld({ shared: () => Effect.succeed(revived) });
+    render(() => (
+      <RuntimeContext value={runtime}>
+        <SaveAll access={{ token: TOKEN }} delivery={revived} />
+      </RuntimeContext>
+    ));
+    screen.getByRole("button", { name: "Download all" }).click();
+    expect(await screen.findByRole("status")).toHaveTextContent("All 4 files are in Recipient.");
+    expect(Object.fromEntries(disk.files)).toEqual(
+      Object.fromEntries([
+        ...old,
+        ["Card/A001/clip1 (2).mov", bytesOf("Card/A001/clip1.mov")],
+        ["Card/A001/clip2 (2).mov", bytesOf("Card/A001/clip2.mov")],
+        ["Card/B002/clip3.mov", bytesOf("Card/B002/clip3.mov")],
+        ["notes.txt", bytesOf("notes.txt")],
+      ]),
+    );
+    await runtime.dispose();
+  });
+
+  it("stops a running save when the link is revived under it", async () => {
+    const disk = makeDisk();
+    window.showDirectoryPicker = async () => await Promise.resolve(disk.root);
+    // The old objects are gone, so the save opens the link again for fresh URLs.
+    const fetched = vi
+      .spyOn(globalThis, "fetch")
+      .mockImplementation(async () => await Promise.resolve(new Response("", { status: 404 })));
+    let served = delivery;
+    const { runtime } = makeWorld({
+      shared: () =>
+        Effect.sync(() => {
+          const now = served;
+          served = { ...delivery, deliveryId: DeliveryId.make(crypto.randomUUID()) };
+          return now;
+        }),
+    });
+    render(() => (
+      <RuntimeContext value={runtime}>
+        <SaveAll access={{ token: TOKEN }} delivery={delivery} />
+      </RuntimeContext>
+    ));
+    screen.getByRole("button", { name: "Download all" }).click();
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "The sender uploaded the files again while you were saving. Reload this page to save the new ones.",
+    );
+    expect(fetched.mock.calls.length).toBeLessThanOrEqual(3);
+    expect([...disk.files.values()].every((content) => content.length === 0)).toBe(true);
+    await runtime.dispose();
+  });
+
+  it("an expired link takes a request, and a dead one offers nothing", async () => {
+    const expired = new LinkExpired({
+      expiredAt: new Date("2026-10-12T08:00:00Z"),
+      senderName: "Sam",
+      title: "Wedding",
+    });
+    const { asked, runtime } = makeWorld({ shared: () => Effect.fail(expired) });
+    render(() => (
+      <RuntimeContext value={runtime}>
+        <LinkPage token={TOKEN} />
+      </RuntimeContext>
+    ));
+    const { artifact } = await captureArtifact(
+      async () => {
+        expect(await screen.findByRole("heading", { name: "Wedding" })).toBeInTheDocument();
+        for (const [label, value] of [
+          ["Your name, optional", "Kim"],
+          ["A short note, optional", "The laptop died"],
+          ["Your email, optional", " kim@example.com "],
+        ] as const) {
+          fireEvent.input(screen.getByLabelText(label), { target: { value } });
+        }
+        flush();
+        screen.getByRole("button", { name: "Ask for it again" }).click();
+        expect(await screen.findByRole("status")).toHaveTextContent(
+          "Sam has your request.We'll email kim@example.com if the files come back.",
+        );
+      },
+      { scenario: "ask-again" },
+    );
+    expect(asked).toEqual([
+      { email: "kim@example.com", name: "Kim", note: "The laptop died", token: TOKEN },
+    ]);
+    expect(artifact).toHaveNoDiagnostics({ allow: ["OPTIMISTIC_REVERTED"] });
+    await runtime.dispose();
+    cleanup();
+
+    const dead = makeWorld({ shared: () => Effect.fail(new LinkNotFound()) });
+    render(() => (
+      <RuntimeContext value={dead.runtime}>
+        <LinkPage token={TOKEN} />
+      </RuntimeContext>
+    ));
+    expect(await screen.findByRole("heading")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Ask for it again" })).toBeNull();
+    await dead.runtime.dispose();
   });
 
   it("tells a save that outlived its unlock to unlock again", async () => {

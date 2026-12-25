@@ -161,6 +161,7 @@ export class SharedLinks extends Context.Service<
             yield* analytics.capture("link_opened", delivery.senderId, { kind: "delivery" });
           }
           return {
+            deliveryId: delivery.id,
             expiresAt: delivery.expiresAt,
             files,
             note: delivery.note,

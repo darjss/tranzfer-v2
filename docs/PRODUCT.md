@@ -87,12 +87,14 @@ A new delivery that would push active space past the plan's limit is refused bef
 
 ## Email
 
-Tranzfer sends five emails, all from `Tranzfer <hello@tranzfer.app>`, as plain text with a simple HTML copy. Replies go to support@tranzfer.app, except on the last one:
+Tranzfer sends seven emails, all from `Tranzfer <hello@tranzfer.app>`, as plain text with a simple HTML copy. Replies go to support@tranzfer.app, except on a sender's own delivery link:
 
 - A welcome when an account is created, with what Free gives and how to send the first file. Better Auth's user-created hook hands it to the request's `waitUntil`, so sign-up never waits on it, and a failed send is logged and dropped.
 - "You're on the list" when a signed-in visitor joins a plan's interest list.
 - "Pro is open" (or Starter, Studio) once per person, queued by `interest:notify` above.
 - An invite to connect, with the inviter's name and address (see [People](#people)). A failed send is logged and dropped, and the inviter isn't told.
+- "Someone asked for <title> again" to the sender of an expired delivery, once per delivery (see [Dead links](#dead-links)).
+- "<title> is back" to a person who asked and left an address, once.
 - A sender's own delivery link, from "Email it" on the finished-send card. The subject is "<sender name> sent you <title>", with the name cut to 60 characters and the title to 100, and Reply-To is the sender's account email. The body has the note, file count, size, the expiry in UTC and the link. No tracking pixel, and the sender's text is escaped in the HTML.
 
 ### Emailing a delivery
@@ -131,6 +133,20 @@ A sender can name up to 10 connected people on a new delivery. It lands in each 
 - The inbox lists the 100 newest live deliveries.
 - Space counts once, against the sender. Nobody is emailed about a new inbox delivery.
 
+## Dead links
+
+A recipient who opens an expired link can press "Ask for it again" and leave a name (60 characters), a note (300) and an email address, all optional. The request shows on that delivery on the sender's dashboard, and the sender brings the link back or dismisses the request. `Asks` in `apps/api/src/asks.ts` and `apps/api/src/revivals.ts` hold the rules:
+
+- Only an expired link offers it. A cancelled, revoked, unknown or bad-signature link answers exactly as it does when opened, and a refusal isn't counted, so nothing tells those links apart. A link with a password asks for the password first.
+- The files are gone within minutes of expiry and nothing keeps them longer, so bringing a link back means uploading them again. The sender picks the files, and the browser compares them with what the link held ([RELIABILITY.md](RELIABILITY.md)). Anything different is listed before a byte is sent, and the sender decides.
+- The revived delivery is a new delivery that takes over the old one's link, password and note. Plan space, link lifetime and the Free delivery caps apply as to any other. It lasts as many days as the old one, or the plan's maximum if that is less now. It reaches the people the old one named who hadn't received it and are still connected.
+- The link reads "still uploading" until every file is in. Cancelling the revived delivery, or leaving it unfinished for 7 days, ends the link for good.
+- The same person or the same words asking again changes nothing. A delivery keeps 20 requests, dismissed ones included.
+- Dismissing takes every request off the delivery and deletes the addresses. The people who asked aren't told, and the same request again stays dismissed.
+- The sender gets one email per expired delivery, however many people ask. It repeats nothing they typed, because anyone with the link could have typed it; the dashboard shows their words as plain text. A sender out of daily emails gets none, and the next request tries again.
+- The sender sees that someone left an address, never the address. The sweep emails each one when the link works again and deletes the address as it sends. An address nobody used is deleted after 30 days, or when the request is dismissed or the revived delivery ends.
+- Both emails count against the sender's 50 a day and everyone's 800.
+
 ## File requests
 
 A file request is a link a signed-in user hands to someone without an account. The uploader opens `/r/<token>`, sees the owner's name, the request's title and instructions, types their own name (required) and an email (optional), picks files or a folder, and uploads into the owner's space. It is the receiving side of a delivery, not a drive: no branding, no custom form fields, no integrations.
@@ -151,27 +167,29 @@ Rate limits for the uploader's calls are in the table below. They hold for every
 
 Limits stop one person or bot from flooding sign-up, sign-in or the Free plan. They sit well above what a real person does, so nobody sending work should ever meet one. Over a limit, the request is refused with how long to wait, and the app says so in words. The numbers live in `rateLimits` in `packages/contracts/src/billing.ts`.
 
-| Limit                   | Counted per | Plans | Cap                   |
-| ----------------------- | ----------- | ----- | --------------------- |
-| Requests to sign-in     | client IP   | all   | 30 a minute           |
-| New accounts            | client IP   | all   | 10 a day              |
-| New deliveries          | sender      | Free  | 20 an hour, 100 a day |
-| Upload signing requests | sender      | Free  | 200 every 10 seconds  |
-| Inbox downloads         | recipient   | all   | 200 every 10 seconds  |
-| Access code attempts    | user        | all   | 5 a minute            |
-| Interest list sign-ups  | client IP   | all   | 10 a minute           |
-| Delivery email requests | sender      | all   | 10 a minute           |
-| Invites                 | sender      | all   | 20 a day              |
-| Deliveries and invites  | sender      | all   | 50 emails a day       |
-| Deliveries and invites  | all senders | all   | 800 emails a day      |
-| Link password attempts  | client IP   | all   | 10 a minute           |
-| Link password attempts  | link        | all   | 5 a minute            |
-| File request calls      | client IP   | all   | 600 a minute          |
-| File request calls      | request     | all   | 1,200 a minute        |
-| New file request upload | client IP   | all   | 10 a minute           |
-| Browser telemetry       | client IP   | all   | 120 a minute          |
+| Limit                                 | Counted per | Plans | Cap                   |
+| ------------------------------------- | ----------- | ----- | --------------------- |
+| Requests to sign-in                   | client IP   | all   | 30 a minute           |
+| New accounts                          | client IP   | all   | 10 a day              |
+| New deliveries                        | sender      | Free  | 20 an hour, 100 a day |
+| Upload signing requests               | sender      | Free  | 200 every 10 seconds  |
+| Inbox downloads                       | recipient   | all   | 200 every 10 seconds  |
+| Access code attempts                  | user        | all   | 5 a minute            |
+| Interest list sign-ups                | client IP   | all   | 10 a minute           |
+| Delivery email requests               | sender      | all   | 10 a minute           |
+| Invites                               | sender      | all   | 20 a day              |
+| Delivery, invite and dead link emails | sender      | all   | 50 a day              |
+| Delivery, invite and dead link emails | all senders | all   | 800 a day             |
+| Link password attempts                | client IP   | all   | 10 a minute           |
+| Link password attempts                | link        | all   | 5 a minute            |
+| Requests for an expired link          | client IP   | all   | 10 a minute           |
+| Requests for an expired link          | link        | all   | 5 a minute            |
+| File request calls                    | client IP   | all   | 600 a minute          |
+| File request calls                    | request     | all   | 1,200 a minute        |
+| New file request upload               | client IP   | all   | 10 a minute           |
+| Browser telemetry                     | client IP   | all   | 120 a minute          |
 
-Sign-in covers every `/api/auth` request, Google's start and callback and the staging login included. An IPv6 client counts by its /64. Cancelled deliveries count toward the delivery cap, so create-and-cancel can't loop. A part is at least 64 MiB, so 20 signing requests a second is faster than a gigabit line needs. Every call an uploader makes through a request link counts, bad tokens included, so tokens can't be guessed quickly; signing through a request spends those limits and never the owner's own signing rate. Paid, comp and code-granted plans have no delivery or signing cap. Code attempts count wrong and right codes alike, so nobody can guess codes quickly. Password attempts count the same way, so a link takes at most 7,200 guesses a day however many networks they come from. Both are counted exactly in D1 (`Attempts` in `apps/api/src/attempts.ts`): the statement that counts the window also records the attempt, so parallel tries can't pass a cap, a refused attempt isn't counted, and a database error refuses the attempt. The sweeper deletes the rows once no window counts them. The other one-minute and ten-second limits use Cloudflare's rate-limit binding. It keeps a separate counter on each Cloudflare machine, and a new connection can land on another one, so a client that opens many connections gets several times the limit (measured on staging: 150 parallel sign-in requests passed a cap of 30, while one keep-alive connection was refused at request 31). These limits stop floods, not guessing, and they let requests through when the binding fails. A delivery email counts per address, failed ones included, and a send needing more room than is left is refused whole. Invites are counted in the same table as attempts, by the statement that also checks both email caps. The account-wide 800 a day keeps delivery and invite emails under Cloudflare's 1,000 a day quota and leaves room for the welcome and interest emails. Browser telemetry is the app's own trace upload, about 12 requests a minute from one tab, so 120 leaves room for several tabs behind one network.
+Sign-in covers every `/api/auth` request, Google's start and callback and the staging login included. An IPv6 client counts by its /64. Cancelled deliveries count toward the delivery cap, so create-and-cancel can't loop. A part is at least 64 MiB, so 20 signing requests a second is faster than a gigabit line needs. Every call an uploader makes through a request link counts, bad tokens included, so tokens can't be guessed quickly; signing through a request spends those limits and never the owner's own signing rate. Paid, comp and code-granted plans have no delivery or signing cap. Code attempts count wrong and right codes alike, so nobody can guess codes quickly. Password attempts count the same way, so a link takes at most 7,200 guesses a day however many networks they come from. Requests for an expired link count once the link is known to be expired. All three are counted exactly in D1 (`Attempts` in `apps/api/src/attempts.ts`): the statement that counts the window also records the attempt, so parallel tries can't pass a cap, a refused attempt isn't counted, and a database error refuses the attempt. The sweeper deletes the rows once no window counts them. The other one-minute and ten-second limits use Cloudflare's rate-limit binding. It keeps a separate counter on each Cloudflare machine, and a new connection can land on another one, so a client that opens many connections gets several times the limit (measured on staging: 150 parallel sign-in requests passed a cap of 30, while one keep-alive connection was refused at request 31). These limits stop floods, not guessing, and they let requests through when the binding fails. A delivery email counts per address, failed ones included, and a send needing more room than is left is refused whole. Invites are counted in the same table as attempts, by the statement that also checks both email caps. The account-wide 800 a day keeps these emails under Cloudflare's 1,000 a day quota and leaves room for the welcome and interest emails. Browser telemetry is the app's own trace upload, about 12 requests a minute from one tab, so 120 leaves room for several tabs behind one network.
 
 ## Cost guardrail
 

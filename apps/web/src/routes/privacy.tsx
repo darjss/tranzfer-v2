@@ -59,6 +59,11 @@ export default function Privacy() {
           a record of each visit, and no name or IP address.
         </li>
         <li>
+          <strong>Requests for an expired link.</strong> Someone who asks for the files again can
+          leave a name, a note and an email address. The sender sees the name and note, and that an
+          address was left, never the address. We use the address once, to say the link works again.
+        </li>
+        <li>
           <strong>Product usage.</strong> Events like a sign-up, a new delivery or a link being
           opened go to PostHog in the US, keyed by your account id. They carry counts, sizes and
           plan names, never emails, file names or links. Your browser also sends PostHog the pages
@@ -91,14 +96,16 @@ export default function Privacy() {
         </li>
         <li>
           <strong>Rate limits.</strong> Some limits count requests per IP address. Cloudflare keeps
-          those counts for a minute at most. Link password and access code attempts are counted in
-          our database instead: each records when it happened, the link or account, and for a
-          password the IP address it came from.
+          those counts for a minute at most. Link password attempts, access code attempts and
+          requests for an expired link are counted in our database instead: each records when it
+          happened, the link or account, and for a password or a request the IP address it came
+          from.
         </li>
       </ul>
       <p>
         Recipients who open a link don't create an account. We don't track them beyond the link
-        opens, download reports, password attempts and request diagnostics above.
+        opens, download reports, password attempts, requests for an expired link and diagnostics
+        above.
       </p>
 
       <h2>How long it lives</h2>
@@ -113,7 +120,15 @@ export default function Privacy() {
           opens and the download reports, stay in your history until you delete your account.
         </li>
         <li>The IP address you signed up from is deleted 24 hours after you sign up.</li>
-        <li>Password and access code attempts are deleted within a few minutes.</li>
+        <li>
+          An address left on an expired link is deleted when we email it, when the sender dismisses
+          the request, when the link ends again, or after 30 days, whichever comes first. The name
+          and note stay with the delivery's record.
+        </li>
+        <li>
+          The records that count password attempts, code attempts and requests for an expired link
+          are deleted within a few minutes.
+        </li>
         <li>
           Invites, connections and blocks stay after you withdraw or remove them, so a block holds
           and nobody is emailed the same invite twice. Ask us and we'll delete them.

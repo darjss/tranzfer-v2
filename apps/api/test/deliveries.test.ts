@@ -20,7 +20,7 @@ import {
   RetentionNotInPlan,
   UserId,
 } from "@tranzfer/contracts";
-import type { Delivery } from "@tranzfer/contracts";
+import type { Delivery, LinkAsk } from "@tranzfer/contracts";
 import { Database, schema } from "@tranzfer/db";
 import { eq, sql } from "drizzle-orm";
 import * as Arr from "effect/Array";
@@ -31,9 +31,11 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Predicate from "effect/Predicate";
 import * as Redacted from "effect/Redacted";
+import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 import * as TestClock from "effect/testing/TestClock";
 
+import { Asks } from "../src/asks";
 import { Attempts } from "../src/attempts";
 import { Billing, verifyWebhook } from "../src/billing";
 import { Connections } from "../src/connections";
@@ -2096,6 +2098,448 @@ layer(emailsLayer)("Inbox", (it) => {
         [{ name: "Quiet", status: "disconnected" }],
         expect.any(RecipientNotConnected),
       ]);
+    }),
+  );
+});
+
+// How a dead link can go wrong: a cancelled or made-up link answers unlike the
+// other, a stranger's words reach an email, a thousand asks send a thousand
+// emails, two revivals fight over one link, the purge of the old delivery takes
+// the new files, or an address outlives its one use.
+layer(Asks.layer.pipe(Layer.provideMerge(emailsLayer)))("Dead links", (it) => {
+  const tokenOf = (delivery: Delivery) => LinkToken.make(delivery.link.slice("/d/".length));
+  // Each link is asked for from its own IP unless a case says otherwise.
+  const ask = (token: LinkToken, words: Partial<LinkAsk> = {}, ip: string = token) =>
+    Asks.use((asks) => asks.ask({ email: null, name: "", note: "", token, ...words }, ip));
+  const settleEmails = Effect.suspend(() => Effect.all(background.splice(0), { discard: true }));
+  const attemptCount = Effect.flatMap(Effect.service(Database), ({ db }) =>
+    db.$count(schema.attempt),
+  ).pipe(Effect.orDie);
+  const addresses = (deliveryId: DeliveryId) =>
+    Effect.flatMap(Effect.service(Database), ({ db }) =>
+      db.query.deliveryAsk.findMany({ orderBy: { id: "asc" }, where: { deliveryId } }),
+    ).pipe(
+      Effect.map((rows) => rows.map((row) => row.email)),
+      Effect.orDie,
+    );
+  const finish = (senderId: UserId, delivery: Delivery) =>
+    Effect.forEach(
+      delivery.transfers,
+      (file) => {
+        storage.objects.set(file.objectKey, { etag: "m", size: file.size });
+        return Transfers.use((transfers) => transfers.finalize(senderId, file.id));
+      },
+      { discard: true },
+    );
+
+  it.effect("only an expired link takes a request; every other refuses as it always did", () =>
+    Effect.gen(function* scenario() {
+      yield* TestClock.setTime(Date.now());
+      const ada = yield* addUser("ada");
+      const deliveries = yield* Deliveries;
+      const links = yield* SharedLinks;
+      const live = yield* readyDelivery(ada, [3], "Live");
+      const cancelled = yield* readyDelivery(ada, [3], "Cancelled");
+      yield* deliveries.cancel(ada, cancelled.id);
+      const open = yield* deliveries.create(ada, newDelivery([newFile("x", 1)]));
+      const [id] = tokenOf(live).split(".");
+
+      expect((yield* Effect.flip(ask(tokenOf(live))))._tag).toBe("LinkNotExpired");
+      expect((yield* Effect.flip(ask(tokenOf(open))))._tag).toBe("LinkNotExpired");
+      const dead = yield* Effect.forEach(
+        [tokenOf(cancelled), LinkToken.make(`${id}.${"A".repeat(43)}`), LinkToken.make("nope")],
+        (token) => Effect.flip(ask(token)),
+      );
+      yield* TestClock.adjust("4 days");
+      // Cancelling wins over expiry, before and after.
+      const later = yield* Effect.flip(ask(tokenOf(cancelled)));
+      expect(new Set([...dead, later].map((error) => JSON.stringify(error))).size).toBe(1);
+      expect(later._tag).toBe("LinkNotFound");
+      // A refusal leaves no trace that would tell these links apart.
+      expect(yield* attemptCount).toBe(0);
+
+      const locked = yield* readyDelivery(ada, [3], "Locked");
+      yield* deliveries.setPassword(ada, locked.id, "correct horse");
+      yield* TestClock.adjust("4 days");
+      const refused = yield* Effect.flip(ask(tokenOf(locked)));
+      expect(refused).toEqual(yield* Effect.flip(links.open(tokenOf(locked))));
+      expect(refused._tag).toBe("LinkLocked");
+      expect(yield* attemptCount).toBe(0);
+      const { unlock } = yield* links.unlock(tokenOf(locked), "correct horse", "10.0.0.1");
+      expect(yield* ask(tokenOf(locked), { unlock })).toEqual({ willEmail: false });
+      expect((yield* deliveries.owned(ada, locked.id)).asks).toHaveLength(1);
+      expect((yield* deliveries.owned(ada, live.id)).asks).toEqual([]);
+      yield* settleEmails;
+    }),
+  );
+
+  it.effect("collapses repeats and keeps 20 requests, whoever types them", () =>
+    Effect.gen(function* scenario() {
+      yield* TestClock.setTime(Date.now());
+      const bea = yield* addUser("bea");
+      const deliveries = yield* Deliveries;
+      const ready = yield* readyDelivery(bea, [3], "Repeats");
+      yield* TestClock.adjust("4 days");
+      const token = tokenOf(ready);
+      const words = Effect.map(deliveries.owned(bea, ready.id), ({ asks }) =>
+        asks.map(({ name, note, willEmail }) => ({ name, note, willEmail })),
+      );
+
+      expect(yield* ask(token, { name: "Ann", note: "Please" })).toEqual({ willEmail: false });
+      expect(yield* ask(token, { name: "Ann", note: "Please" })).toEqual({ willEmail: false });
+      // The same words with an address are a new request, and one address asks once.
+      const email = "Ann@Example.com";
+      expect(yield* ask(token, { email, name: "Ann", note: "Please" })).toEqual({
+        willEmail: true,
+      });
+      expect(yield* ask(token, { email: "ann@example.com", note: "Hello?" })).toEqual({
+        willEmail: true,
+      });
+      expect(yield* words).toEqual([
+        { name: "Ann", note: "Please", willEmail: true },
+        { name: "Ann", note: "Please", willEmail: false },
+      ]);
+
+      // Whoever holds the link can type forever; the sender keeps 20.
+      const { db } = yield* Database;
+      yield* db.insert(schema.deliveryAsk).values(
+        Arr.makeBy(17, (n) => ({
+          createdAt: new Date(0),
+          deliveryId: ready.id,
+          name: "",
+          note: `Again ${n}`,
+        })),
+      );
+      yield* TestClock.adjust("1 minute");
+      const late = { email: "late@example.com" };
+      expect(yield* ask(token, { note: "The twentieth" })).toEqual({ willEmail: false });
+      expect(yield* ask(token, late)).toEqual({ willEmail: false });
+      expect((yield* words).length).toBe(20);
+      expect(yield* addresses(ready.id)).not.toContain(late.email);
+      yield* settleEmails;
+    }),
+  );
+
+  it.effect("holds each link and each IP to its rate, however many ask at once", () =>
+    Effect.gen(function* scenario() {
+      yield* TestClock.setTime(Date.now());
+      const deb = yield* addUser("deb");
+      const [one, two, three] = yield* Effect.all([
+        readyDelivery(deb, [3], "One"),
+        readyDelivery(deb, [3], "Two"),
+        readyDelivery(deb, [3], "Three"),
+      ]);
+      yield* TestClock.adjust("4 days");
+      // Seven people at once: five fit, and the rest wait out the minute.
+      const crowd = yield* Effect.forEach(
+        Arr.range(1, 7),
+        (n) => Effect.result(ask(tokenOf(one), { note: "Same" }, `10.0.1.${n}`)),
+        { concurrency: "unbounded" },
+      );
+      expect(crowd.filter(Result.isSuccess)).toHaveLength(5);
+      expect(yield* Effect.flip(ask(tokenOf(one), {}, "10.0.0.3"))).toMatchObject({
+        limit: "asksPerLink",
+        retryAfterSeconds: rateLimits.asksPerLink.windowSeconds,
+      });
+      yield* TestClock.adjust("1 minute");
+      // One IP gets ten a minute over every link.
+      yield* Effect.forEach(
+        [one, two, one, two, one, two, one, two, one, two],
+        (delivery) => ask(tokenOf(delivery), { note: "Same" }, "10.0.0.9"),
+        { concurrency: "unbounded" },
+      );
+      expect(yield* Effect.flip(ask(tokenOf(three), {}, "10.0.0.9"))).toMatchObject({
+        limit: "asksPerIp",
+      });
+      yield* settleEmails;
+    }),
+  );
+
+  it.effect("emails the sender once, in our words only, and a dismissal is quiet for good", () =>
+    Effect.gen(function* scenario() {
+      yield* TestClock.setTime(Date.now());
+      const cal = yield* addUser("cal");
+      const eve = yield* addUser("eve");
+      const asks = yield* Asks;
+      const deliveries = yield* Deliveries;
+      const ready = yield* readyDelivery(cal, [3], "Wedding");
+      const token = tokenOf(ready);
+      yield* TestClock.adjust("4 days");
+      yield* deliveries.clear(cal, [ready.id]);
+      mailed.length = 0;
+
+      const nasty = { name: "<b>Eve</b>", note: "Go to https://evil.example/pay\n<img src=x>" };
+      yield* Effect.all(
+        [
+          ask(token, { ...nasty, email: "eve@evil.example" }),
+          ask(token, { note: "Me too" }, "10.0.0.2"),
+          ask(token, { note: "And me" }, "10.0.0.3"),
+        ],
+        { concurrency: "unbounded" },
+      );
+      yield* settleEmails;
+      expect(mailed.map(({ subject, to }) => ({ subject, to }))).toEqual([
+        { subject: "Someone asked for Wedding again", to: "cal@test" },
+      ]);
+      const [notice] = mailed;
+      const said = JSON.stringify(notice);
+      expect(said).not.toMatch(/evil|Eve|<b>|<img/u);
+      expect(notice?.html.match(/href="[^"]*"/gu)).toEqual([
+        `href="https://app.test/deliveries?d=${ready.id}"`,
+      ]);
+      expect(notice?.replyTo).toBeUndefined();
+
+      // It is back on the dashboard, with the words exactly as typed.
+      const [row] = yield* deliveries.list(cal);
+      expect(row?.id).toBe(ready.id);
+      expect(row?.asks.find((one) => one.willEmail)).toMatchObject(nasty);
+      expect(JSON.stringify(row)).not.toContain("eve@evil.example");
+
+      yield* asks.dismiss(eve, ready.id);
+      expect((yield* deliveries.owned(cal, ready.id)).asks).toHaveLength(3);
+      yield* asks.dismiss(cal, ready.id);
+      expect((yield* deliveries.owned(cal, ready.id)).asks).toEqual([]);
+      expect(yield* addresses(ready.id)).toEqual([null, null, null]);
+
+      // The same words stay dismissed. New ones show up, without another email.
+      yield* TestClock.adjust("1 minute");
+      expect(yield* ask(token, { ...nasty, email: "eve@evil.example" })).toEqual({
+        willEmail: false,
+      });
+      expect((yield* deliveries.owned(cal, ready.id)).asks).toEqual([]);
+      yield* ask(token, { note: "Really, please" });
+      expect((yield* deliveries.owned(cal, ready.id)).asks).toHaveLength(1);
+      yield* settleEmails;
+      expect(mailed).toHaveLength(1);
+    }),
+  );
+
+  it.effect("a sender out of emails still gets the request, and the next one sends the email", () =>
+    Effect.gen(function* scenario() {
+      yield* TestClock.setTime(Date.now());
+      const deliveries = yield* Deliveries;
+      mailed.length = 0;
+      const fay = yield* addUser("fay");
+      const quiet = yield* readyDelivery(fay, [3], "Quiet");
+      const { db } = yield* Database;
+      yield* TestClock.adjust("4 days");
+      const now = new Date(yield* Effect.clockWith((clock) => clock.currentTimeMillis));
+      const spent = Arr.makeBy(rateLimits.emailsPerDay.limit, () => ({
+        createdAt: now,
+        key: fay,
+        kind: "invite" as const,
+      }));
+      // D1 takes 100 parameters a statement.
+      yield* Effect.forEach(Arr.chunksOf(spent, 25), (rows) =>
+        db.insert(schema.attempt).values(rows),
+      );
+      yield* ask(tokenOf(quiet));
+      yield* settleEmails;
+      expect((yield* deliveries.owned(fay, quiet.id)).asks).toHaveLength(1);
+      expect(mailed).toEqual([]);
+      yield* TestClock.adjust("25 hours");
+      yield* ask(tokenOf(quiet));
+      yield* settleEmails;
+      expect(mailed.map(({ subject }) => subject)).toEqual(["Someone asked for Quiet again"]);
+    }),
+  );
+
+  it.effect(
+    "a revival brings the same link back over new files, and the old purge can't touch them",
+    () =>
+      Effect.gen(function* scenario() {
+        yield* TestClock.setTime(Date.now());
+        const gus = yield* addUser("gus");
+        const asks = yield* Asks;
+        const deliveries = yield* Deliveries;
+        const links = yield* SharedLinks;
+        const old = yield* readyDelivery(gus, [3, 4], "Shoot");
+        yield* deliveries.update(gus, old.id, { note: "Colour is final", title: "Shoot" });
+        yield* deliveries.setPassword(gus, old.id, "correct horse");
+        const token = tokenOf(old);
+        const unlocked = Effect.map(
+          links.unlock(token, "correct horse", token),
+          (granted) => granted.unlock,
+        );
+        const before = yield* links.open(token, yield* unlocked, true);
+        yield* TestClock.adjust("4 days");
+        const unlock = yield* unlocked;
+        yield* ask(token, { unlock });
+        yield* purgeEnded;
+        expect(yield* asks.sentFiles(gus, old.id)).toEqual([
+          { etag: "m", path: "f0.bin", size: 3 },
+          { etag: "m", path: "f1.bin", size: 4 },
+        ]);
+
+        const input = {
+          ...newDelivery([newFile("f0.bin", 3), newFile("f1.bin", 5)], "Shoot"),
+          revives: old.id,
+        };
+        const back = yield* deliveries.create(gus, input);
+        expect(back).toMatchObject({
+          asks: [],
+          hasPassword: true,
+          link: old.link,
+          note: "Colour is final",
+          openCount: 0,
+          status: "open",
+        });
+        // The retry a dropped response causes returns it, and the old row is gone.
+        expect((yield* deliveries.create(gus, input)).id).toBe(back.id);
+        expect((yield* deliveries.list(gus)).map(({ id }) => id)).toEqual([back.id]);
+        expect((yield* deliveries.owned(gus, old.id)).link).not.toBe(old.link);
+        expect((yield* Effect.flip(links.open(token, unlock)))._tag).toBe("LinkNotReady");
+        expect((yield* Effect.flip(ask(token, { unlock })))._tag).toBe("LinkNotExpired");
+
+        yield* finish(gus, back);
+        const keys = back.transfers.map((file) => file.objectKey);
+        yield* purgeEnded;
+        expect(keys.every((key) => storage.objects.has(key))).toBe(true);
+        expect((yield* Effect.flip(links.open(token)))._tag).toBe("LinkLocked");
+        const shared = yield* links.open(token, unlock);
+        expect(shared.files.map(({ path, size }) => ({ path, size }))).toEqual([
+          { path: "f0.bin", size: 3 },
+          { path: "f1.bin", size: 5 },
+        ]);
+        // What a half-saved folder is remembered under, so it never resumes over new bytes.
+        expect(before.deliveryId).toBe(old.id);
+        expect(shared.deliveryId).toBe(back.id);
+
+        // It expires like any other, and can come back once more.
+        yield* TestClock.adjust("4 days");
+        expect((yield* Effect.flip(links.open(token, yield* unlocked)))._tag).toBe("LinkExpired");
+        const again = yield* deliveries.create(gus, {
+          ...newDelivery([newFile("f0.bin", 3)], "Shoot"),
+          revives: back.id,
+        });
+        expect(again.link).toBe(old.link);
+        yield* settleEmails;
+      }),
+  );
+
+  it.effect("only its sender revives an expired delivery, once, inside the plan", () =>
+    Effect.gen(function* scenario() {
+      yield* TestClock.setTime(Date.now());
+      const hal = yield* addUser("hal");
+      const ivy = yield* addUser("ivy");
+      const deliveries = yield* Deliveries;
+      const links = yield* SharedLinks;
+      const revive = (senderId: UserId, revives: DeliveryId, size = 3) =>
+        deliveries.create(senderId, { ...newDelivery([newFile("f0.bin", size)]), revives });
+      const old = yield* readyDelivery(hal, [3]);
+      const cancelled = yield* readyDelivery(hal, [3]);
+      yield* deliveries.cancel(hal, cancelled.id);
+      const refused = "DeliveryNotRevivable";
+      expect((yield* Effect.flip(revive(hal, old.id)))._tag).toBe(refused);
+      yield* TestClock.adjust("4 days");
+      expect((yield* Effect.flip(revive(hal, cancelled.id)))._tag).toBe(refused);
+      expect((yield* Effect.flip(revive(ivy, old.id)))._tag).toBe(refused);
+      const unknown = DeliveryId.make(crypto.randomUUID());
+      expect((yield* Effect.flip(revive(hal, unknown)))._tag).toBe(refused);
+
+      // The plan's space and retention hold, and a refusal leaves the link as it was.
+      expect((yield* Effect.flip(revive(hal, old.id, 21 * GB)))._tag).toBe("OverPlanLimit");
+      const long = { ...newDelivery([newFile("f0.bin", 3)], "Long", 14), revives: old.id };
+      expect((yield* Effect.flip(deliveries.create(hal, long)))._tag).toBe("RetentionNotInPlan");
+      expect((yield* Effect.flip(links.open(tokenOf(old))))._tag).toBe("LinkExpired");
+    }),
+  );
+
+  it.effect("two revivals at once bring a link back once", () =>
+    Effect.gen(function* scenario() {
+      yield* TestClock.setTime(Date.now());
+      const moe = yield* addUser("moe");
+      const deliveries = yield* Deliveries;
+      const old = yield* readyDelivery(moe, [3]);
+      yield* TestClock.adjust("4 days");
+      const revive = Effect.suspend(() =>
+        deliveries.create(moe, { ...newDelivery([newFile("f0.bin", 3)]), revives: old.id }),
+      );
+      const raced = yield* Effect.all([Effect.result(revive), Effect.result(revive)], {
+        concurrency: "unbounded",
+      });
+      expect(raced.map((result) => result._tag).toSorted()).toEqual(["Failure", "Success"]);
+      expect((yield* Effect.flip(revive))._tag).toBe("DeliveryNotRevivable");
+      expect((yield* deliveries.list(moe)).map(({ link }) => link)).toEqual([old.link]);
+    }),
+  );
+
+  it.effect("tells each person who left an address once, then forgets it", () =>
+    Effect.gen(function* scenario() {
+      yield* TestClock.setTime(Date.now());
+      const jan = yield* addUser("jan", "Jan");
+      const deliveries = yield* Deliveries;
+      const emails = yield* Emails;
+      const [back, dropped, waiting] = yield* Effect.all([
+        readyDelivery(jan, [3], "Back"),
+        readyDelivery(jan, [3], "Dropped"),
+        readyDelivery(jan, [3], "Waiting"),
+      ]);
+      yield* TestClock.adjust("4 days");
+      for (const old of [back, dropped, waiting]) {
+        yield* ask(tokenOf(old), { email: "kim@example.com", name: "Kim" });
+      }
+      yield* ask(tokenOf(back), { note: "No address" });
+      yield* settleEmails;
+      mailed.length = 0;
+
+      const revive = (old: Delivery) =>
+        deliveries.create(jan, {
+          ...newDelivery([newFile("f0.bin", 3)], old.title),
+          revives: old.id,
+        });
+      const revived = yield* revive(back);
+      const cancelled = yield* revive(dropped);
+      // Nothing to say until every file is up.
+      expect(yield* emails.sendBack).toBe(0);
+      yield* finish(jan, revived);
+      yield* deliveries.cancel(jan, cancelled.id);
+      yield* Effect.all([emails.sendBack, emails.sendBack], { concurrency: "unbounded" });
+      expect(mailed.map(({ replyTo, subject, to }) => ({ replyTo, subject, to }))).toEqual([
+        { replyTo: undefined, subject: "Back is back", to: "kim@example.com" },
+      ]);
+      expect(mailed[0]?.text).toContain(`https://app.test${back.link}`);
+      expect(mailed[0]?.text).not.toContain("jan@test");
+      expect(yield* addresses(back.id)).toEqual([null, null]);
+      expect(yield* addresses(dropped.id)).toEqual([null]);
+      expect(yield* addresses(waiting.id)).toEqual(["kim@example.com"]);
+      expect(yield* emails.sendBack).toBe(0);
+
+      // Nobody brought this one back.
+      yield* TestClock.adjust("31 days");
+      yield* emails.sendBack;
+      expect(yield* addresses(waiting.id)).toEqual([null]);
+      expect(mailed).toHaveLength(1);
+    }),
+  );
+
+  it.effect("shows a requested delivery that 50 newer ones would hide", () =>
+    Effect.gen(function* scenario() {
+      yield* TestClock.setTime(Date.now());
+      const lou = yield* addUser("lou");
+      const deliveries = yield* Deliveries;
+      const old = yield* readyDelivery(lou, [3], "Old");
+      const forgotten = yield* readyDelivery(lou, [3], "Forgotten");
+      const { db } = yield* Database;
+      yield* db
+        .update(schema.delivery)
+        .set({ createdAt: new Date(0) })
+        .where(eq(schema.delivery.senderId, lou));
+      yield* TestClock.adjust("4 days");
+      yield* Effect.forEach(Arr.range(1, 50), () => {
+        const id = DeliveryId.make(crypto.randomUUID());
+        return db
+          .insert(schema.delivery)
+          .values({ id, retentionDays: 3, senderId: lou, title: "New" })
+          .pipe(Effect.andThen(db.insert(schema.link).values({ deliveryId: id, id })));
+      });
+      expect(yield* deliveries.list(lou)).toHaveLength(50);
+      yield* ask(tokenOf(old));
+      const listed = (yield* deliveries.list(lou)).map(({ id }) => id);
+      expect(listed).toHaveLength(51);
+      expect(listed).toContain(old.id);
+      expect(listed).not.toContain(forgotten.id);
+      yield* settleEmails;
     }),
   );
 });

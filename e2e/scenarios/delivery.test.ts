@@ -25,6 +25,8 @@ const MIB = 1024 * 1024;
 
 type Api = Target["Service"]["api"];
 
+const md5 = (bytes: Buffer) => createHash("md5").update(bytes).digest();
+
 const sha256 = (bytes: Buffer) => createHash("sha256").update(bytes).digest("hex");
 
 const send = async (
@@ -308,6 +310,36 @@ layer(Target.layer)("staging deliveries", (it) => {
         const tampered = LinkToken.make(`${token.split(".")[0]}.${"A".repeat(43)}`);
         const badLink = yield* Effect.flip(anon.OpenLink({ token: tampered }));
         expect(badLink._tag).toBe("LinkNotFound");
+
+        // Only an expired link takes a request or comes back. A stage can't
+        // expire one in a test run, so these are the refusals; the API tests
+        // move the clock.
+        const words = { email: null, name: "", note: "" };
+        const early = yield* Effect.flip(anon.AskForLink({ token, ...words }));
+        expect(early._tag).toBe("LinkNotExpired");
+        const madeUp = yield* Effect.flip(anon.AskForLink({ token: tampered, ...words }));
+        expect(madeUp).toEqual(badLink);
+        const live = yield* Effect.flip(
+          api.CreateDelivery({
+            files: [{ ...newDelivery.files[0], id: TransferId.make(randomUUID()) }],
+            id: DeliveryId.make(randomUUID()),
+            retentionDays: 1,
+            revives: deliveryId,
+            title: "Ep31",
+          }),
+        );
+        expect(live._tag).toBe("DeliveryNotRevivable");
+
+        // Bringing a link back compares picked files with R2's ETags, so their
+        // form matters: the MD5 of the parts' MD5s and their count, or the
+        // plain MD5 of a single PUT.
+        const parts = etags.map((etag) => Buffer.from(etag, "hex"));
+        const kept = yield* api.ListSentFiles({ deliveryId });
+        expect(Object.fromEntries(kept.map(({ etag, path }) => [path, etag]))).toEqual({
+          "Ep31/cam/big.bin": `${md5(Buffer.concat(parts)).toString("hex")}-3`,
+          "Ep31/empty.txt": md5(Buffer.alloc(0)).toString("hex"),
+          "Ep31/small.txt": `${md5(md5(small)).toString("hex")}-1`,
+        });
       }).pipe(Effect.ensuring(cleanup(api, delivery.id)));
     }),
   );
@@ -619,7 +651,7 @@ layer(Target.layer)("staging deliveries", (it) => {
 
   it.effect("cancel · aborts remote multipart and closes signing", () =>
     Effect.gen(function* cancel() {
-      const { api } = yield* Target;
+      const { anon, api } = yield* Target;
       const deliveryId = DeliveryId.make(randomUUID());
       const delivery = yield* api.CreateDelivery({
         files: [
@@ -682,6 +714,11 @@ layer(Target.layer)("staging deliveries", (it) => {
 
         const again = yield* api.CancelDelivery({ deliveryId });
         expect(again.status).toBe("cancelled");
+
+        // A cancelled link takes no request, in the words of an unknown one.
+        const token = LinkToken.make(delivery.link.slice("/d/".length));
+        const ask = yield* Effect.flip(anon.AskForLink({ email: null, name: "", note: "", token }));
+        expect(ask._tag).toBe("LinkNotFound");
       }).pipe(Effect.ensuring(cleanup(api, delivery.id)));
     }),
   );

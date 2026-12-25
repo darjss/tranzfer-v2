@@ -155,6 +155,8 @@ const sameGroups = (a: Record<Group, Delivery[]> | undefined, b: Record<Group, D
 function Row(
   props: RowActions & {
     clear?: () => void;
+    /** Someone asked for this expired delivery again. */
+    asked?: boolean;
     delivery: Delivery;
     online: boolean;
     compact?: boolean;
@@ -289,7 +291,7 @@ function Row(
             </Match>
           </Switch>
         </p>
-        <Show when={props.delivery.asks.length > 0}>
+        <Show when={props.asked}>
           <p
             class={css({
               fontWeight: "medium",
@@ -327,7 +329,7 @@ function Row(
                   Retry
                 </Button>
               </Match>
-              <Match when={props.delivery.asks.length > 0}>
+              <Match when={props.asked}>
                 <Button
                   onClick={() => {
                     props.select(props.delivery.id);
@@ -433,10 +435,17 @@ export function Board(
         ready: [],
       };
       for (const delivery of props.deliveries) {
-        const roll = rollup(delivery, (id) => transfers[id]);
-        byGroup[
-          delivery.asks.length > 0 ? "asked" : groupOf(kindOf(delivery.status, roll, props.online))
-        ].push(delivery);
+        const group =
+          delivery.status === "expired" && delivery.asks.length > 0
+            ? "asked"
+            : groupOf(
+                kindOf(
+                  delivery.status,
+                  rollup(delivery, (id) => transfers[id]),
+                  props.online,
+                ),
+              );
+        byGroup[group].push(delivery);
       }
       return byGroup;
       // Progress ticks rerun this, but rarely move a delivery between groups;
@@ -457,6 +466,7 @@ export function Board(
             <For each={groups().asked}>
               {(delivery) => (
                 <Row
+                  asked
                   delivery={delivery}
                   online={props.online}
                   select={props.select}

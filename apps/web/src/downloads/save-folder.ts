@@ -56,7 +56,7 @@ declare global {
 export class SaveStopped extends Data.TaggedError("SaveStopped")<{
   readonly cause: unknown;
   readonly path: string;
-  readonly reason: "disk" | "network";
+  readonly reason: "changed" | "disk" | "network";
 }> {}
 
 const disk = <A>(path: string, run: () => Promise<A>) =>
@@ -303,31 +303,38 @@ const isTransient = (error: { readonly _tag: string }) =>
 export type SaveAccess = LinkAccess | { readonly deliveryId: DeliveryId };
 
 interface Source<File> {
-  readonly files: Effect.Effect<readonly File[], ApiError>;
-  /** The same delivery has the same key after a reload. */
-  readonly key: string;
+  /** The files and the delivery they belong to, which stays the same after a reload. */
+  readonly files: Effect.Effect<
+    { readonly deliveryId: DeliveryId; readonly files: readonly File[] },
+    ApiError | SaveStopped
+  >;
   /** Runs after a failed attempt, before the next one. */
-  readonly renew: Effect.Effect<unknown, ApiError>;
+  readonly renew: Effect.Effect<unknown, ApiError | SaveStopped>;
   readonly report: (file: File, event: DownloadEvent) => Effect.Effect<void, ApiError>;
   /** A URL to start an attempt with. */
   readonly sign: (file: File) => Effect.Effect<string, ApiError>;
 }
 
 // Opening a link signs every file at once, so all attempts share those URLs
-// until one fails.
+// until one fails. The link outlives the delivery when its sender revives it,
+// and the new files may differ, so a save never carries on across that.
 const fromLink = (api: ApiClient["Service"], link: LinkAccess): Source<SharedFile> => {
   const urls = new Map<string, string>();
+  let saving: DeliveryId | undefined;
   const open = api.OpenLink(link).pipe(
-    Effect.map(({ files }) => {
+    Effect.tap(({ deliveryId, files }) => {
+      if (saving !== undefined && saving !== deliveryId) {
+        return new SaveStopped({ cause: undefined, path: "", reason: "changed" });
+      }
+      saving = deliveryId;
       for (const file of files) {
         urls.set(file.path, file.url);
       }
-      return files;
+      return Effect.void;
     }),
   );
   return {
     files: open,
-    key: link.token,
     renew: open,
     report: ({ path }, event) => api.ReportDownload({ event, path, ...link }),
     sign: (file) => Effect.sync(() => urls.get(file.path) ?? file.url),
@@ -336,8 +343,7 @@ const fromLink = (api: ApiClient["Service"], link: LinkAccess): Source<SharedFil
 
 // The inbox signs one file at a time, so every attempt gets a fresh URL.
 const fromInbox = (api: ApiClient["Service"], deliveryId: DeliveryId): Source<InboxFile> => ({
-  files: api.ListInboxFiles({ deliveryId }),
-  key: deliveryId,
+  files: Effect.map(api.ListInboxFiles({ deliveryId }), (files) => ({ deliveryId, files })),
   renew: Effect.void,
   report: ({ id }, event) => api.ReportInboxDownload({ event, transferId: id }),
   sign: ({ id }) => Effect.map(api.SignInboxDownload({ transferId: id }), ({ url }) => url),
@@ -350,10 +356,10 @@ const saveFrom = Effect.fn("SaveFolder.save")(function* saveFrom<
   source: Source<File>,
   report: (progress: { bytes: number; current: string; files: number }) => void,
 ) {
-  const files = yield* retryTransport(source.files);
+  const { deliveryId, files } = yield* retryTransport(source.files);
   const paths = files.map((file) => file.path);
   const folders = yield* makeFolders(root, paths);
-  const targets = yield* nameFiles(root, folders, source.key, paths);
+  const targets = yield* nameFiles(root, folders, deliveryId, paths);
 
   const progress = { bytes: 0, current: "", files: 0 };
   let shownAt = 0;

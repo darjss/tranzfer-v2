@@ -142,7 +142,14 @@ const makeWorld = (
           CreateDelivery: () => Effect.die("unused"),
           CreateFileRequest: () => Effect.die("unused"),
           CreateRequestUpload: () => Effect.die("unused"),
-          DismissAsks: () => Effect.die("unused"),
+          DismissAsks: ({ deliveryId }) =>
+            Effect.sync(() => {
+              const index = server.findIndex((row) => row.id === deliveryId);
+              const row = server[index];
+              if (row !== undefined) {
+                server[index] = Struct.evolve(row, { asks: () => [] });
+              }
+            }),
           FinalizeRequestTransfer: () => Effect.die("unused"),
           FinalizeTransfer: () => Effect.die("unused"),
           GetBilling: () => Effect.sync(() => billing),
@@ -163,7 +170,13 @@ const makeWorld = (
           ListFileRequests: () => Effect.succeed([]),
           ListInbox: () => Effect.succeed([]),
           ListInboxFiles: () => Effect.die("unused"),
-          ListSentFiles: () => Effect.die("unused"),
+          // Storage kept no hash here, so a file of the same size can't be compared.
+          ListSentFiles: ({ deliveryId }) =>
+            Effect.sync(() =>
+              (server.find((row) => row.id === deliveryId)?.transfers ?? []).map(
+                ({ path, size }) => ({ etag: null, path, size }),
+              ),
+            ),
           OpenBillingPortal: () => Effect.die("unused"),
           OpenFileRequest: () => Effect.die("unused"),
           OpenLink: () => Effect.die("unused"),
@@ -1206,6 +1219,131 @@ describe("dashboard reactivity", () => {
     await vi.waitFor(() => {
       expect(server[0]?.hasPassword).toBe(false);
     });
+    await runtime.dispose();
+  });
+
+  // Ways a revival could go wrong here: a stranger's note becomes a link,
+  // different files go out without a word, or a dismissed request stays.
+  it("a requested link names who asked, warns about different files, and dismisses", async () => {
+    const old: Delivery = {
+      ...delivery("Old", "ready", [3, 5, 7]),
+      asks: [
+        {
+          askedAt: new Date("2026-10-04T08:00:00Z"),
+          id: 2,
+          name: "Ann",
+          note: '<a href="https://evil.example">Pay here</a> https://evil.example',
+          willEmail: true,
+        },
+        {
+          askedAt: new Date("2026-10-03T08:00:00Z"),
+          id: 1,
+          name: "",
+          note: "",
+          willEmail: false,
+        },
+      ],
+      status: "expired",
+    };
+    const server = [old];
+    const runtime = makeWorld(server);
+    const sent: { days: number; paths: string[]; revives: string }[] = [];
+    const Harness = () => {
+      const state = createDeliveries(runtime);
+      return (
+        <>
+          <Board
+            cancel={state.cancel}
+            clear={state.clear}
+            deliveries={state.deliveries}
+            online
+            select={noop}
+            sendAgain={noop}
+          />
+          <Show when={state.deliveries[0]}>
+            {(row) => (
+              <DeliverySheet
+                cancel={state.cancel}
+                close={noop}
+                delivery={row()}
+                online
+                revival={{
+                  connected: [],
+                  dismissAsks: state.dismissAsks,
+                  // The plan allows less than the old link had.
+                  maxRetentionDays: 1,
+                  send: async (chosen, days, _recipients, revives) => {
+                    sent.push({ days, paths: chosen.map(({ path }) => path), revives: revives.id });
+                    return await Promise.resolve("Not enough space.");
+                  },
+                }}
+                setPassword={state.setPassword}
+              />
+            )}
+          </Show>
+        </>
+      );
+    };
+    render(() => (
+      <RuntimeContext value={runtime}>
+        <Loading fallback={<p>loading</p>}>
+          <Harness />
+        </Loading>
+      </RuntimeContext>
+    ));
+    await screen.findByText("Ann and 1 more asked for it again");
+
+    const { artifact } = await captureArtifact(
+      async () => {
+        expect(screen.getByText(/Pay here/u)).toBeInTheDocument();
+        expect(document.querySelector('a[href*="evil"]')).toBeNull();
+        expect(screen.getAllByText("We'll email them when it's back.")).toHaveLength(1);
+
+        const picker = document.querySelector<HTMLInputElement>('input[type="file"]');
+        if (picker === null) {
+          throw new Error("the sheet has no file input");
+        }
+        fireEvent.change(picker, {
+          target: {
+            files: [
+              new File(["four"], "0.bin"),
+              new File(["fives"], "1.bin"),
+              new File(["x"], "extra.txt"),
+            ],
+          },
+        });
+        const warning = await screen.findByRole("alert", { hidden: true });
+        expect(
+          within(warning)
+            .getAllByRole("listitem", { hidden: true })
+            .map((item) => item.textContent),
+        ).toEqual([
+          "Old/0.bin has changed since you sent it",
+          "Old/1.bin couldn't be compared with what you sent",
+          "Old/2.bin isn't in what you picked",
+          "extra.txt wasn't in this link",
+        ]);
+        expect(sent).toEqual([]);
+
+        button("Send 3 files under this link").click();
+        await screen.findByText("Not enough space. Nothing was uploaded.");
+        expect(sent).toEqual([
+          { days: 1, paths: ["Old/0.bin", "Old/1.bin", "extra.txt"], revives: old.id },
+        ]);
+
+        button("Dismiss the requests").click();
+        await vi.waitFor(() => {
+          expect(server[0]?.asks).toEqual([]);
+        });
+        await vi.waitFor(() => {
+          expect(screen.queryByText(/asked for it again/u)).toBeNull();
+        });
+      },
+      { scenario: "revive-link" },
+    );
+    // It can still be brought back; nobody is waiting any more.
+    expect(screen.getByText("Bring the link back")).toBeInTheDocument();
+    expect(artifact).toHaveNoDiagnostics({ allow: ["OPTIMISTIC_REVERTED"] });
     await runtime.dispose();
   });
 

@@ -1,6 +1,6 @@
 import * as Schema from "effect/Schema";
 
-import { maxAskNoteLength } from "./delivery";
+import { DeliveryId, maxAskNoteLength } from "./delivery";
 import { EmailAddress } from "./interest";
 
 /** A shared link's or file request's credential, `${linkId}.${hmac}`. Only the API mints one. */
@@ -24,6 +24,8 @@ export type SharedFile = typeof SharedFile.Type;
 
 /** What a recipient sees. Download URLs never outlive the link. */
 export const SharedDelivery = Schema.Struct({
+  /** Changes when the sender revives an expired link, because the files behind it do. */
+  deliveryId: DeliveryId,
   expiresAt: Schema.NullOr(Schema.DateFromString),
   files: Schema.Array(SharedFile),
   note: Schema.String,
