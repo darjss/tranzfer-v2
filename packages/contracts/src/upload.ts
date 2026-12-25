@@ -1,5 +1,6 @@
 import * as Schema from "effect/Schema";
 
+import { TransferId } from "./delivery";
 import { LinkToken } from "./link";
 
 const MIB = 1024 * 1024;
@@ -51,6 +52,28 @@ export const SignRequestUploadPayload = Schema.Struct({
   ...SignUploadPayload.fields,
   token: LinkToken,
 });
+
+/**
+ * A file still to upload that looks like one its sender already stored whole
+ * in another live delivery. Size and a sampled fingerprint match, which isn't
+ * enough: check every local byte against `etag` (`matchesObject` in
+ * upload-core) before copying.
+ */
+export const StoredFile = Schema.Struct({
+  etag: Schema.String,
+  sourceId: TransferId,
+  transferId: TransferId,
+});
+export type StoredFile = typeof StoredFile.Type;
+
+/** Fills one part of the transfer's open multipart upload from the source, inside storage. */
+export const SignCopyPayload = Schema.Struct({
+  partNumber: UploadRequest.cases.Part.fields.partNumber,
+  sourceId: TransferId,
+  transferId: TransferId,
+  uploadId: Schema.String,
+});
+export type SignCopyPayload = typeof SignCopyPayload.Type;
 
 /** `headers` are part of the signature; the request must send them as given. */
 export const SignedUrl = Schema.Struct({

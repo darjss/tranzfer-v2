@@ -16,6 +16,7 @@ import type {
   DeliveryId,
   DeliveryRefused,
   NewDelivery,
+  NewFile,
   PlanId,
   RequestId,
   RetentionDays,
@@ -44,8 +45,8 @@ import { Plans } from "./plans";
 import { linkWrites, noteFrom, revivable } from "./revivals";
 import { Storage } from "./storage";
 
-// D1 caps a statement at 100 bound parameters and a transfer row binds 8.
-const TRANSFER_ROWS_PER_INSERT = 12;
+// D1 caps a statement at 100 bound parameters and a transfer row binds 9.
+const TRANSFER_ROWS_PER_INSERT = 11;
 /**
  * A delivery has this long to finish uploading. R2 aborts incomplete multipart
  * uploads after 7 days, so the window matches what storage can honor. Signing
@@ -65,6 +66,16 @@ export const removeObjects = (deliveryId: DeliveryId, objectKeys: readonly strin
       Effect.logError("purge failed", { deliveryId }, error.cause).pipe(Effect.as(false)),
     ),
   );
+
+/** Counts against its sender's space and keeps its files: open, or ready and unexpired. */
+export const isLive = (now: number) =>
+  or(
+    eq(schema.delivery.status, "open"),
+    and(eq(schema.delivery.status, "ready"), gt(schema.delivery.expiresAt, new Date(now))),
+  );
+
+const storedFingerprint = ({ fingerprint }: NewFile) =>
+  fingerprint === undefined ? null : `${fingerprint.version}:${fingerprint.sha256}`;
 
 /** Where a delivery came from: nowhere special, or an uploader through a file request. */
 interface Origin {
@@ -108,6 +119,7 @@ const sameDelivery = (senderId: UserId, input: NewDelivery, origin: Origin, row:
         transfer.path === file.path &&
         transfer.size === file.size &&
         transfer.contentType === file.contentType &&
+        transfer.fingerprint === storedFingerprint(file) &&
         transfer.sourceModifiedAt.getTime() === file.lastModified,
     ),
   );
@@ -216,18 +228,7 @@ export class Deliveries extends Context.Service<
           .select({ total: sql<number>`coalesce(sum(${schema.transfer.size}), 0)` })
           .from(schema.transfer)
           .innerJoin(schema.delivery, eq(schema.transfer.deliveryId, schema.delivery.id))
-          .where(
-            and(
-              eq(schema.delivery.senderId, senderId),
-              or(
-                eq(schema.delivery.status, "open"),
-                and(
-                  eq(schema.delivery.status, "ready"),
-                  gt(schema.delivery.expiresAt, new Date(now)),
-                ),
-              ),
-            ),
-          );
+          .where(and(eq(schema.delivery.senderId, senderId), isLive(now)));
 
       const activeBytes = Effect.fn("Deliveries.activeBytes")(function* activeBytes(
         senderId: UserId,
@@ -406,6 +407,7 @@ export class Deliveries extends Context.Service<
                   files.map((file) => ({
                     contentType: file.contentType,
                     deliveryId: input.id,
+                    fingerprint: storedFingerprint(file),
                     id: file.id,
                     objectKey: `${objectPrefix(input.id)}${file.id}`,
                     path: file.path,

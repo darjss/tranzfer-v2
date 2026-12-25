@@ -22,6 +22,7 @@ import {
   openedWords,
   rollup,
   speedAt,
+  toUpload,
 } from "./format";
 import type { Group } from "./format";
 import { liveDelivery } from "./deliveries";
@@ -283,7 +284,7 @@ function Row(
             <Match when={live.kind() === "moving"}>
               <span class={kindText("moving")}>
                 {speedAt(live.roll().speed)} ·{" "}
-                {etaAt(live.total() - live.roll().confirmed, live.roll().speed)} left
+                {etaAt(toUpload(live.total(), live.roll()), live.roll().speed)} left
               </span>
             </Match>
             <Match when={live.kind() !== "ready"}>

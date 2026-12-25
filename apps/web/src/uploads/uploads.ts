@@ -36,6 +36,7 @@ import { forget, recordConfirmed, recordUploadId, remember } from "./recovery";
 import type { RecoveryRecord } from "./recovery";
 import { ledger } from "./ledger";
 import { recoverRequest, restore, resume } from "./resume";
+import { Reuse } from "./reuse";
 import { UploadSpans } from "./spans";
 import { patchTransfer, transfers, wireWindow } from "./store";
 import { claim, letGo } from "./tabs";
@@ -59,6 +60,7 @@ const make = Effect.gen(function* makeUploads() {
   // layer, so it belongs to the app runtime rather than to a component.
   const runFork = yield* FiberSet.makeRuntime();
   const runPromise = yield* FiberSet.makeRuntimePromise();
+  const reuse = yield* Reuse;
 
   // The rate from the newest sample at least a window old (or the start, early
   // on) to this acknowledgement.
@@ -330,8 +332,9 @@ const make = Effect.gen(function* makeUploads() {
       );
       const deliveryId = DeliveryId.make(crypto.randomUUID());
       const draft = {
-        files: prepared.map(({ file, path, transferId }) => ({
+        files: prepared.map(({ file, path, print, transferId }) => ({
           contentType: file.type === "" ? null : file.type,
+          fingerprint: print,
           id: transferId,
           lastModified: file.lastModified,
           path,
@@ -386,7 +389,7 @@ const make = Effect.gen(function* makeUploads() {
       );
 
       const byPath = new Map(delivery.transfers.map((transfer) => [transfer.path, transfer]));
-      const added: { fileId: string; size: number; transferId: TransferId }[] = [];
+      const added: { file: File; fileId: string; transfer: D["transfers"][number] }[] = [];
       // All or nothing: the delivery exists, but if any file can't be queued
       // none will upload. Drop what landed and cancel the delivery, so no row
       // is left whose Retry has no file behind it.
@@ -412,7 +415,7 @@ const make = Effect.gen(function* makeUploads() {
               name: file.name,
               type: file.type,
             });
-            added.push({ fileId, size: transfer.size, transferId: transfer.id });
+            added.push({ file, fileId, transfer });
           }
         },
       }).pipe(
@@ -440,10 +443,23 @@ const make = Effect.gen(function* makeUploads() {
       if (added.length === 0) {
         yield* spans.abandon(delivery.id, "no file queued");
       }
-      for (const { fileId, size, transferId } of added) {
-        yield* spans.beginFile(delivery.id, { id: transferId, size }, false);
-        runFork(start(spans, uppy, fileId, transferId));
+      for (const { transfer } of added) {
+        yield* spans.beginFile(delivery.id, transfer, false);
       }
+      runFork(
+        Effect.gen(function* startFiles() {
+          // Only the sender's own files are ever looked up. An uploader without
+          // an account must not learn what the owner has.
+          const stored =
+            token === undefined ? yield* reuse.storedFor(delivery.id) : new Map<string, never>();
+          for (const { file, fileId, transfer } of added) {
+            // A cancel during the lookup took the file away.
+            if (uppy.getFile(fileId) !== undefined) {
+              yield* reuse.launch(uppy, fileId, transfer, file, stored.get(transfer.id));
+            }
+          }
+        }),
+      );
       return delivery;
     });
 
@@ -536,6 +552,7 @@ const make = Effect.gen(function* makeUploads() {
       .pipe(spans.underDelivery(deliveryId));
     for (const file of uppy.getFiles()) {
       if (file.meta.deliveryId === deliveryId) {
+        yield* reuse.drop(file.meta.transferId);
         uppy.removeFile(file.id);
       }
     }
@@ -562,7 +579,7 @@ const make = Effect.gen(function* makeUploads() {
       files: readonly File[],
       onChecking?: (progress: { readonly checked: number; readonly total: number }) => void,
       token?: LinkToken,
-    ) => resume(api, spans, runFork, engine, delivery, files, onChecking, token),
+    ) => resume(api, spans, reuse, engine, delivery, files, onChecking, token),
     retry,
     send,
     sendToRequest,
@@ -572,5 +589,5 @@ const make = Effect.gen(function* makeUploads() {
 export class Uploads extends Context.Service<Uploads, Effect.Success<typeof make>>()(
   "tranzfer/Uploads",
 ) {
-  static readonly layer = Layer.effect(Uploads, make);
+  static readonly layer = Layer.effect(Uploads, make).pipe(Layer.provide(Reuse.layer));
 }

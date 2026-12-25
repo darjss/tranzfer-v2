@@ -35,6 +35,18 @@ export class Storage extends Context.Service<
       request: UploadRequest,
       contentLength: number | undefined,
     ) => Effect.Effect<SignedUrl>;
+    /**
+     * A request that fills one part of `key`'s open upload from `source`,
+     * inside storage. Without a `range` the part is the whole source.
+     */
+    readonly signCopy: (
+      key: string,
+      part: { readonly partNumber: number; readonly uploadId: string },
+      source: {
+        readonly key: string;
+        readonly range: { readonly first: number; readonly last: number } | undefined;
+      },
+    ) => Effect.Effect<SignedUrl>;
     readonly signDownload: (
       key: string,
       filename: string,

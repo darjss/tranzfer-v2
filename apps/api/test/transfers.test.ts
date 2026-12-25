@@ -1,5 +1,14 @@
 import { expect, layer } from "@effect/vitest";
-import { partSize, rateLimits, RateLimited, UploadRequest, UserId } from "@tranzfer/contracts";
+import {
+  InvalidUpload,
+  partSize,
+  rateLimits,
+  RateLimited,
+  RequestId,
+  TransferId,
+  UploadRequest,
+  UserId,
+} from "@tranzfer/contracts";
 import { Database, schema } from "@tranzfer/db";
 import { eq } from "drizzle-orm";
 import * as Arr from "effect/Array";
@@ -289,6 +298,138 @@ layer(domainLayer(storage.layer))("Transfers", (it) => {
       expect(tooBig._tag).toBe("InvalidUpload");
       // Transfers that began as multipart before single PUTs existed still can.
       yield* transfers.sign(hal, key("big.bin"), UploadRequest.cases.Create.make({}));
+    }),
+  );
+
+  it.effect("offers and signs copies of the sender's own live files, and of nothing else", () =>
+    Effect.gen(function* scenario() {
+      yield* atWallClock;
+      const jo = yield* addUser("jo");
+      const kim = yield* addUser("kim");
+      const deliveries = yield* Deliveries;
+      const transfers = yield* Transfers;
+      const { db } = yield* Database;
+      const clip = (size = 200 * MIB, sha256 = "a".repeat(64)) => ({
+        ...newFile("clip.mov", size),
+        fingerprint: { sha256, version: 1 as const },
+      });
+      const store = (sender: UserId) =>
+        Effect.gen(function* storeClip() {
+          const { id, transfers: files } = yield* seed(sender, [clip()]);
+          const { id: transferId, objectKey } = first(files);
+          storage.objects.set(objectKey, { etag: "whole", size: 200 * MIB });
+          yield* transfers.finalize(sender, transferId);
+          return { id, objectKey, transferId };
+        });
+      const sign = (sender: UserId, transferId: TransferId, sourceId: TransferId, partNumber = 1) =>
+        transfers.signCopy(sender, { partNumber, sourceId, transferId, uploadId: "u" });
+
+      const own = yield* store(jo);
+      const theirs = yield* store(kim);
+      const next = yield* seed(jo, [clip(), { ...clip(), path: "z-other.mov", size: 7 }]);
+      const [wanted, other] = firstTwo(next.transfers);
+
+      expect(yield* transfers.stored(jo, next.id)).toEqual([
+        { etag: "whole", sourceId: own.transferId, transferId: wanted.id },
+      ]);
+      // Someone else's delivery reads as holding nothing, not as an error.
+      expect(yield* transfers.stored(kim, next.id)).toEqual([]);
+
+      const lastPart = yield* sign(jo, wanted.id, own.transferId, 4);
+      expect(lastPart.url).toBe(`memory://Copy/${wanted.objectKey}/4`);
+      expect(lastPart.headers).toEqual({
+        range: `${192 * MIB}-${200 * MIB - 1}`,
+        source: own.objectKey,
+      });
+
+      // Every unusable source fails the same way, so none says which it was.
+      const nowhere = TransferId.make(crypto.randomUUID());
+      for (const source of [theirs.transferId, nowhere, wanted.id]) {
+        expect(yield* Effect.flip(sign(jo, wanted.id, source))).toEqual(new InvalidUpload());
+      }
+      expect(yield* Effect.flip(sign(jo, other.id, own.transferId))).toEqual(new InvalidUpload());
+      expect(yield* Effect.flip(sign(jo, wanted.id, own.transferId, 5))).toEqual(
+        new InvalidUpload(),
+      );
+      expect((yield* Effect.flip(sign(kim, wanted.id, theirs.transferId)))._tag).toBe(
+        "DeliveryNotFound",
+      );
+
+      // A file that came in through a file request is never a source: its
+      // uploader could have built it to share MD5s with one the owner sends.
+      const requestId = RequestId.make(crypto.randomUUID());
+      yield* db.insert(schema.fileRequest).values({
+        expiresAt: new Date(Date.now() + DAY_MS),
+        id: requestId,
+        ownerId: jo,
+        retentionDays: 3,
+        title: "Send me files",
+      });
+      const setRequest = (value: RequestId | null) =>
+        db.update(schema.delivery).set({ requestId: value }).where(eq(schema.delivery.id, own.id));
+      yield* setRequest(requestId);
+      expect(yield* transfers.stored(jo, next.id)).toEqual([]);
+      expect(yield* Effect.flip(sign(jo, wanted.id, own.transferId))).toEqual(new InvalidUpload());
+      yield* setRequest(null);
+
+      // The copy is its own object and counts again toward the space used.
+      const usedByBoth = yield* deliveries.activeBytes(jo);
+      expect(usedByBoth).toBe(2 * 200 * MIB + 7);
+
+      // Cancelling the source purges its own files only, and ends copying.
+      storage.objects.set(wanted.objectKey, { etag: "copy", size: 200 * MIB });
+      yield* transfers.finalize(jo, wanted.id);
+      const third = yield* seed(jo, [clip()]);
+      yield* deliveries.cancel(jo, own.id);
+      expect(storage.objects.has(own.objectKey)).toBe(false);
+      expect(storage.objects.has(wanted.objectKey)).toBe(true);
+      // The copy lives on, and is itself a source now.
+      expect(yield* transfers.stored(jo, third.id)).toEqual([
+        { etag: "copy", sourceId: wanted.id, transferId: first(third.transfers).id },
+      ]);
+      expect(yield* Effect.flip(sign(jo, first(third.transfers).id, own.transferId))).toEqual(
+        new InvalidUpload(),
+      );
+
+      // A finished or finalizing transfer takes no more copies.
+      expect((yield* Effect.flip(sign(jo, wanted.id, own.transferId)))._tag).toBe("UploadClosed");
+      yield* transfers.sign(
+        jo,
+        other.objectKey,
+        UploadRequest.cases.Complete.make({ uploadId: "u" }),
+      );
+      expect((yield* Effect.flip(sign(jo, other.id, own.transferId)))._tag).toBe("UploadClosed");
+    }),
+  );
+
+  it.effect("an expired delivery is no source, and a replayed create keeps its fingerprints", () =>
+    Effect.gen(function* scenario() {
+      yield* atWallClock;
+      const lee = yield* addUser("lee");
+      const deliveries = yield* Deliveries;
+      const transfers = yield* Transfers;
+      const file = () => ({
+        ...newFile("notes.txt", 5),
+        fingerprint: { sha256: "b".repeat(64), version: 1 as const },
+      });
+      const source = first((yield* seed(lee, [file()])).transfers);
+      storage.objects.set(source.objectKey, { etag: "n", size: 5 });
+      yield* transfers.finalize(lee, source.id);
+
+      const input = newDelivery([file()]);
+      const next = yield* deliveries.create(lee, input);
+      expect((yield* deliveries.create(lee, input)).id).toBe(next.id);
+      const { id: transferId } = first(next.transfers);
+      const copy = { partNumber: 1, sourceId: source.id, transferId, uploadId: "u" };
+      // A one-part file copies whole: storage refuses ranges of small sources.
+      expect((yield* transfers.signCopy(lee, copy)).headers).toEqual({
+        range: "whole",
+        source: source.objectKey,
+      });
+
+      yield* TestClock.adjust("4 days");
+      expect(yield* transfers.stored(lee, next.id)).toEqual([]);
+      expect(yield* Effect.flip(transfers.signCopy(lee, copy))).toEqual(new InvalidUpload());
     }),
   );
 

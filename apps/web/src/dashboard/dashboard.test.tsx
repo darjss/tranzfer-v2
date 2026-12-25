@@ -8,11 +8,16 @@ import {
   Authenticated,
   CurrentPrincipal,
   DeliveryId,
+  InvalidUpload,
+  partSize,
   TransferId,
   Unauthorized,
   UserId,
 } from "@tranzfer/contracts";
 import type { BillingSummary, Delivery, DeliveryEmail } from "@tranzfer/contracts";
+import { Uppy } from "@uppy/core";
+import type { Body } from "@uppy/core/utils";
+import * as Context from "effect/Context";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -28,8 +33,11 @@ import { ApiClient } from "../api/client";
 import { reportFailure } from "../api/errors";
 import { NotifyMe } from "../landing/Pricing";
 import { RuntimeContext } from "../api/solid-effect";
-import { patchTransfer } from "../uploads/store";
+import { Reuse } from "../uploads/reuse";
+import { UploadSpans } from "../uploads/spans";
+import { patchTransfer, transfers } from "../uploads/store";
 import { claim, letGo } from "../uploads/tabs";
+import type { TransferMeta } from "../uploads/transport";
 import { untilDate } from "./format";
 import { Uploads } from "../uploads/uploads";
 import { Board } from "./Board";
@@ -111,6 +119,14 @@ const betaPro: BillingSummary = {
 const emailRequests: (readonly string[])[] = [];
 const emailRows: DeliveryEmail[] = [];
 
+const signedUrl = (url: string, headers: Record<string, string> = {}) => ({
+  expiresAt: new Date(0),
+  headers,
+  url,
+});
+// The first part the fake API refuses to copy, as when the source is cancelled.
+const sourceEndsAt = { part: Infinity };
+
 const makeWorld = (
   server: Delivery[],
   gate?: Deferred.Deferred<boolean>,
@@ -177,6 +193,7 @@ const makeWorld = (
                 ({ path, size }) => ({ etag: null, path, size }),
               ),
             ),
+          ListStored: () => Effect.die("unused"),
           OpenBillingPortal: () => Effect.die("unused"),
           OpenFileRequest: () => Effect.die("unused"),
           OpenLink: () => Effect.die("unused"),
@@ -215,9 +232,15 @@ const makeWorld = (
               server[index] = updated;
               return updated;
             }),
+          SignCopy: ({ partNumber }) =>
+            partNumber < sourceEndsAt.part
+              ? Effect.succeed(
+                  signedUrl(`s3:part-${partNumber}`, { "x-amz-copy-source": "/bucket/old" }),
+                )
+              : Effect.fail(new InvalidUpload()),
           SignInboxDownload: () => Effect.die("unused"),
           SignRequestUpload: () => Effect.die("unused"),
-          SignUpload: () => Effect.die("unused"),
+          SignUpload: ({ request }) => Effect.succeed(signedUrl(`s3:${request._tag}`)),
           StartCheckout: () => Effect.die("unused"),
           UnblockConnection: () => Effect.die("unused"),
           UnlockLink: () => Effect.die("unused"),
@@ -779,6 +802,64 @@ describe("dashboard reactivity", () => {
     await runtime.dispose();
   });
 
+  // How reuse could lie to the sender: "skipped" before the check is over, a
+  // speed or time left made of bytes nobody uploads, or copied bytes counted as
+  // sent on the finished card.
+  it("a file already uploaded says so only once it is checked, and never shows a speed", async () => {
+    const again = delivery("Again", "open", [200 * MB, 10 * MB]);
+    const [clip, notes] = again.transfers;
+    if (clip === undefined || notes === undefined) {
+      throw new Error("fixture needs two transfers");
+    }
+    patchTransfer(notes.id, { confirmed: 10 * MB, phase: "done" });
+    patchTransfer(clip.id, { checked: 0, phase: "checking" });
+    const runtime = makeWorld([again]);
+    render(() => (
+      <RuntimeContext value={runtime}>
+        <DeliverySheet
+          cancel={nothingToReport}
+          close={noop}
+          delivery={again}
+          online
+          revival={revival}
+          setPassword={nothingToReport}
+        />
+      </RuntimeContext>
+    ));
+    flush();
+    expect(screen.getByText("Checking and copying stored files")).toBeInTheDocument();
+
+    const { artifact } = await captureArtifact(
+      () => {
+        patchTransfer(clip.id, { checked: 134 * MB });
+        flush();
+        expect(
+          screen.getByText("Looks already uploaded. Checking every byte, 134 MB of 200 MB"),
+        ).toBeInTheDocument();
+        expect(screen.queryByText(/skipped|MB\/s|left/u)).toBeNull();
+
+        patchTransfer(clip.id, { confirmed: 67 * MB, phase: "copying", skipped: 67 * MB });
+        flush();
+        expect(
+          screen.getByText("Already uploaded. Copying it here, 67 MB of 200 MB"),
+        ).toBeInTheDocument();
+        expect(screen.queryByText(/skipped|MB\/s|left/u)).toBeNull();
+
+        // The rest had to be uploaded: only the copied part counts as skipped.
+        patchTransfer(clip.id, { bytesPerSecond: 20 * MB, phase: "uploading" });
+        flush();
+        expect(screen.getByText("67 MB already uploaded, skipped")).toBeInTheDocument();
+
+        patchTransfer(clip.id, { confirmed: 200 * MB, phase: "finalizing", skipped: 200 * MB });
+        flush();
+        expect(screen.getByText("Already uploaded, skipped")).toBeInTheDocument();
+      },
+      { scenario: "already-uploaded" },
+    );
+    expect(artifact).toHaveNoDiagnostics();
+    await runtime.dispose();
+  });
+
   it("an interrupted row starts over after an in-place confirm", async () => {
     // Open on the server with no record in this browser: it can't continue.
     const stuck = delivery("Stuck", "open", [80 * MB]);
@@ -974,7 +1055,12 @@ describe("dashboard reactivity", () => {
     if (transfer === undefined) {
       throw new Error("the fake send makes one transfer");
     }
-    patchTransfer(transfer.id, { confirmed: 5 * MB, phase: "finalizing", uploaded: true });
+    patchTransfer(transfer.id, {
+      confirmed: 5 * MB,
+      phase: "finalizing",
+      skipped: 3 * MB,
+      uploaded: true,
+    });
     flush();
     expect(screen.queryByText("Your files are ready")).toBeNull();
 
@@ -1006,6 +1092,7 @@ describe("dashboard reactivity", () => {
     expect(card.getByText("Episode 14")).toBeInTheDocument();
     expect(card.getByText("1 file · 5 MB")).toBeInTheDocument();
     expect(card.getByText("took 4 min 12 s")).toBeInTheDocument();
+    expect(card.getByText("3 MB already uploaded, skipped")).toBeInTheDocument();
     expect(card.getByText(`link works until ${untilDate(readyAt)}`)).toBeInTheDocument();
     const open = card.getByRole("link", { name: /Open recipient page/u });
     expect(open).toHaveAttribute("href", "/d/Episode 14");
@@ -1535,4 +1622,135 @@ describe("dashboard reactivity", () => {
     expect(artifact).toHaveNoDiagnostics();
     await runtime.dispose();
   });
+});
+
+// How reuse could go wrong here: bytes that only look the same get copied, a
+// 200 that carries an error counts as a copied part, a source that ends midway
+// stops the file, or a cancel doesn't stop the copy.
+describe("reusing a stored file", () => {
+  const size = partSize(1) + 3;
+  // Storage answers the copies from `part`; the hash worker says `same`.
+  const reusing = (same: boolean | undefined, part: () => Response) =>
+    Effect.gen(function* reuseOnce() {
+      const requests: string[] = [];
+      vi.stubGlobal("fetch", async (url: string, init: RequestInit) => {
+        requests.push(`${init.method} ${url}`);
+        expect(init.body).toBeUndefined();
+        if (url.startsWith("s3:part-")) {
+          expect(init.headers).toEqual({ "x-amz-copy-source": "/bucket/old" });
+          return await Promise.resolve(part());
+        }
+        return await Promise.resolve(new Response("<R><UploadId>up-1</UploadId></R>"));
+      });
+      vi.stubGlobal(
+        "Worker",
+        class extends EventTarget {
+          postMessage() {
+            this.dispatchEvent(new MessageEvent("message", { data: { checked: size } }));
+            this.dispatchEvent(new MessageEvent("message", { data: { ok: same } }));
+          }
+          terminate() {
+            requests.push("worker ended");
+          }
+        },
+      );
+      const transfer = {
+        id: TransferId.make(crypto.randomUUID()),
+        objectKey: `d/new/${crypto.randomUUID()}`,
+        size,
+      };
+      const uppy = new Uppy<TransferMeta, Body>();
+      const file = new File([new Uint8Array(size)], "clip.mov");
+      const fileId = uppy.addFile({
+        data: file,
+        meta: {
+          deliveryId: DeliveryId.make(crypto.randomUUID()),
+          objectKey: transfer.objectKey,
+          relativePath: transfer.objectKey,
+          transferId: transfer.id,
+        },
+        name: file.name,
+      });
+      const started = yield* Deferred.make<unknown>();
+      vi.spyOn(uppy, "retryUpload").mockImplementation(async (id) => {
+        Deferred.doneUnsafe(started, Effect.succeed(uppy.getFile(id)));
+        return await Promise.resolve(undefined);
+      });
+      const runtime = makeWorld([]);
+      const client = yield* Effect.promise(
+        async () => await runtime.runPromise(Effect.service(ApiClient)),
+      );
+      const reuse = yield* Layer.build(
+        Reuse.layer.pipe(Layer.provide([Layer.succeed(ApiClient, client), UploadSpans.layer])),
+      ).pipe(Effect.map((context) => Context.get(context, Reuse)));
+      yield* reuse.launch(uppy, fileId, transfer, file, {
+        etag: "stored",
+        sourceId: TransferId.make(crypto.randomUUID()),
+        transferId: transfer.id,
+      });
+      const copies = () => requests.filter((line) => line.startsWith("PUT")).length;
+      return { copies, requests, reuse, started, transfer };
+    });
+  const copied = () => new Response('<CopyPartResult><ETag>"e"</ETag></CopyPartResult>');
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    sourceEndsAt.part = Infinity;
+  });
+
+  it.live("copies the same bytes, repeats a 200 that failed, and hands Uppy the upload", () =>
+    Effect.gen(function* reusesAll() {
+      let failures = 1;
+      const run = yield* reusing(true, () => {
+        failures -= 1;
+        return failures < 0 ? copied() : new Response("<Error><Code>InternalError</Code></Error>");
+      });
+      expect(yield* Deferred.await(run.started)).toMatchObject({
+        s3Multipart: { key: run.transfer.objectKey, uploadId: "up-1" },
+      });
+      expect(run.copies()).toBe(3);
+      flush();
+      expect(transfers[run.transfer.id]).toMatchObject({ confirmed: size, skipped: size });
+    }).pipe(Effect.scoped),
+  );
+
+  it.live("uploads normally when the bytes differ or the check can't tell", () =>
+    Effect.gen(function* reusesNothing() {
+      for (const same of [false, undefined]) {
+        const run = yield* reusing(same, copied);
+        expect(yield* Deferred.await(run.started)).not.toHaveProperty("s3Multipart");
+        expect(run.requests).toEqual(["worker ended"]);
+        flush();
+        expect(transfers[run.transfer.id]).toMatchObject({ confirmed: 0, skipped: 0 });
+      }
+    }).pipe(Effect.scoped),
+  );
+
+  it.live("when the source ends midway, Uppy gets the same upload to finish", () =>
+    Effect.gen(function* reusesSome() {
+      sourceEndsAt.part = 2;
+      const run = yield* reusing(true, copied);
+      expect(yield* Deferred.await(run.started)).toMatchObject({
+        s3Multipart: { uploadId: "up-1" },
+      });
+      flush();
+      expect(transfers[run.transfer.id]?.phase).toBe("queued");
+    }).pipe(Effect.scoped),
+  );
+
+  it.live("a cancel stops the copy and nothing starts", () =>
+    Effect.gen(function* dropped() {
+      const run = yield* reusing(true, () => new Response("<Error/>", { status: 503 }));
+      yield* Effect.promise(async () => {
+        await vi.waitFor(() => {
+          expect(run.copies()).toBe(2);
+        });
+      });
+      yield* run.reuse.drop(run.transfer.id);
+      // Long enough for the retry that was due after a second.
+      yield* Effect.sleep("1500 millis");
+      expect(run.copies()).toBe(2);
+      expect(Deferred.isDoneUnsafe(run.started)).toBe(false);
+    }).pipe(Effect.scoped),
+  );
 });

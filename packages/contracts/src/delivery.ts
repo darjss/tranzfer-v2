@@ -53,8 +53,19 @@ export const DeliveryTitle = Schema.Trim.check(Schema.isBetweenLength(1, maxTitl
 /** A short message for the recipient, shown as plain text. Empty means none. */
 export const DeliveryNote = Schema.Trim.check(Schema.isMaxLength(maxNoteLength));
 
+/**
+ * What `fingerprint` in upload-core makes of a file. It samples the file, so
+ * two files that share one are only candidates for being the same.
+ */
+export const Fingerprint = Schema.Struct({
+  sha256: Schema.String.check(Schema.isPattern(/^[0-9a-f]{64}$/u)),
+  version: Schema.Literal(1),
+});
+
 export const NewFile = Schema.Struct({
   contentType: Schema.NullOr(Schema.String.check(Schema.isMaxLength(255))),
+  /** Lets `ListStored` find the file in the sender's other deliveries. */
+  fingerprint: Schema.optional(Fingerprint),
   id: TransferId,
   // A Date's range: a larger value is an Invalid Date the insert rejects.
   lastModified: Schema.Int.check(Schema.isBetween({ maximum: 8_640_000_000_000_000, minimum: 0 })),

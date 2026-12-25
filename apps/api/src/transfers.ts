@@ -14,13 +14,27 @@ import type {
   Delivery,
   DeliveryId,
   RequestId,
+  SignCopyPayload,
   SignedUrl,
+  StoredFile,
   TransferId,
   UploadRequest,
   UserId,
 } from "@tranzfer/contracts";
 import { Database, dieOnDatabaseError, schema } from "@tranzfer/db";
-import { and, eq, exists, inArray, ne, notExists, sql } from "drizzle-orm";
+import {
+  and,
+  asc,
+  eq,
+  exists,
+  gt,
+  inArray,
+  isNotNull,
+  isNull,
+  ne,
+  notExists,
+  sql,
+} from "drizzle-orm";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as Duration from "effect/Duration";
@@ -31,7 +45,7 @@ import * as Option from "effect/Option";
 import * as Predicate from "effect/Predicate";
 
 import { Analytics } from "./analytics";
-import { Deliveries, UPLOAD_WINDOW } from "./deliveries";
+import { Deliveries, isLive, UPLOAD_WINDOW } from "./deliveries";
 import { Plans } from "./plans";
 import { RateLimiter } from "./rate-limiter";
 import { Storage } from "./storage";
@@ -68,6 +82,22 @@ export class Transfers extends Context.Service<
       Delivery,
       DeliveryNotFound | InvalidUpload | NotUploaded | StorageUnavailable | UploadClosed
     >;
+    /**
+     * The files of this delivery the sender already stored whole in another
+     * live delivery, as far as size and fingerprint can tell.
+     */
+    readonly stored: (
+      senderId: UserId,
+      deliveryId: DeliveryId,
+    ) => Effect.Effect<readonly StoredFile[]>;
+    /**
+     * Signs a copy of one part from the sender's own stored file. The copy is
+     * an object of its own, so ending either delivery leaves the other alone.
+     */
+    readonly signCopy: (
+      senderId: UserId,
+      copy: SignCopyPayload,
+    ) => Effect.Effect<SignedUrl, DeliveryNotFound | InvalidUpload | RateLimited | UploadClosed>;
     /** Finishes transfers whose browser left after the bytes landed. Returns how many. */
     readonly recoverFinalizing: Effect.Effect<number>;
   }
@@ -130,6 +160,64 @@ export class Transfers extends Context.Service<
           },
           with: { delivery: true },
         });
+
+      /** The transfer, if requests for it may be signed now. Counts toward the signing rate. */
+      const signable = Effect.fnUntraced(function* signable(
+        senderId: UserId,
+        where: Parameters<typeof owned>[1],
+        requestId?: RequestId,
+      ) {
+        // Every sender is counted, but only Free is held to it, so the plan
+        // is read only once the count runs over. An uploader through a file
+        // request is held to the portal limits instead (FileRequests).
+        if (
+          requestId === undefined &&
+          !(yield* limiter.allow("uploadSigning", senderId)) &&
+          (yield* plans.current(senderId)).plan === "free"
+        ) {
+          return yield* new RateLimited({
+            limit: "uploadSigning",
+            retryAfterSeconds: rateLimits.uploadSigning.windowSeconds,
+          });
+        }
+        const transfer = yield* owned(senderId, where, requestId);
+        if (transfer === undefined) {
+          return yield* new DeliveryNotFound();
+        }
+        yield* Effect.annotateCurrentSpan({
+          "delivery.id": transfer.deliveryId,
+          "transfer.id": transfer.id,
+          "transfer.part_count": partCount(transfer.size),
+          "transfer.size": transfer.size,
+          "transfer.state": transfer.state,
+        });
+        if (transfer.delivery.status !== "open") {
+          return yield* new UploadClosed();
+        }
+        // The sweeper ends deliveries past the window, so stop signing at the
+        // same point instead of letting an upload run into that cancel.
+        const now = yield* Clock.currentTimeMillis;
+        if (now - transfer.delivery.createdAt.getTime() > Duration.toMillis(UPLOAD_WINDOW)) {
+          return yield* new UploadClosed();
+        }
+        if (transfer.state !== "uploading" && transfer.state !== "finalizing") {
+          return yield* new UploadClosed();
+        }
+        return transfer;
+      });
+
+      // Whole files the sender uploaded. Never one that came in through a file
+      // request: whoever sent it could have made it share its MD5s with a file
+      // the sender is about to send.
+      // The + keeps SQLite off the index on state, which would walk everyone's
+      // files and let the time taken depend on them.
+      const reusable = (senderId: UserId, now: number) =>
+        and(
+          eq(schema.delivery.senderId, senderId),
+          isNull(schema.delivery.requestId),
+          isLive(now),
+          sql`+${schema.transfer.state} = 'complete'`,
+        );
 
       /**
        * Claims the transfer as complete. The claim is conditional, so concurrent
@@ -331,46 +419,11 @@ export class Transfers extends Context.Service<
           if (requestId !== undefined) {
             yield* Effect.annotateCurrentSpan("request.id", requestId);
           }
-          // Every sender is counted, but only Free is held to it, so the plan
-          // is read only once the count runs over. An uploader through a file
-          // request is held to the portal limits instead (FileRequests).
-          if (
-            requestId === undefined &&
-            !(yield* limiter.allow("uploadSigning", senderId)) &&
-            (yield* plans.current(senderId)).plan === "free"
-          ) {
-            return yield* new RateLimited({
-              limit: "uploadSigning",
-              retryAfterSeconds: rateLimits.uploadSigning.windowSeconds,
-            });
-          }
-          const transfer = yield* owned(senderId, { objectKey: key }, requestId);
-          if (transfer === undefined) {
-            return yield* new DeliveryNotFound();
-          }
-          yield* Effect.annotateCurrentSpan({
-            "delivery.id": transfer.deliveryId,
-            "transfer.id": transfer.id,
-            "transfer.part_count": partCount(transfer.size),
-            "transfer.size": transfer.size,
-            "transfer.state": transfer.state,
-            "upload.request": request._tag,
-          });
+          yield* Effect.annotateCurrentSpan("upload.request", request._tag);
           if (Predicate.isTagged(request, "Part")) {
             yield* Effect.annotateCurrentSpan("upload.part_number", request.partNumber);
           }
-          if (transfer.delivery.status !== "open") {
-            return yield* new UploadClosed();
-          }
-          // The sweeper ends deliveries past the window, so stop signing at the
-          // same point instead of letting an upload run into that cancel.
-          const now = yield* Clock.currentTimeMillis;
-          if (now - transfer.delivery.createdAt.getTime() > Duration.toMillis(UPLOAD_WINDOW)) {
-            return yield* new UploadClosed();
-          }
-          if (transfer.state !== "uploading" && transfer.state !== "finalizing") {
-            return yield* new UploadClosed();
-          }
+          const transfer = yield* signable(senderId, { objectKey: key }, requestId);
           // A file of one part or less may be one guarded PUT; any non-empty
           // file may be multipart, since transfers created before single PUTs
           // can still resume theirs.
@@ -416,6 +469,105 @@ export class Transfers extends Context.Service<
             Match.orElse(() => undefined),
           );
           return yield* storage.signUpload(key, request, contentLength);
+        }, dieOnDatabaseError),
+
+        signCopy: Effect.fn("Transfers.signCopy")(function* signCopy(
+          senderId: UserId,
+          { partNumber, sourceId, transferId, uploadId }: SignCopyPayload,
+        ) {
+          const transfer = yield* signable(senderId, { id: transferId });
+          if (transfer.state !== "uploading") {
+            return yield* new UploadClosed();
+          }
+          if (transfer.fingerprint === null || partNumber > partCount(transfer.size)) {
+            return yield* new InvalidUpload();
+          }
+          const [source] = yield* db
+            .select({ objectKey: schema.transfer.objectKey })
+            .from(schema.transfer)
+            .innerJoin(schema.delivery, eq(schema.delivery.id, schema.transfer.deliveryId))
+            .where(
+              and(
+                eq(schema.transfer.id, sourceId),
+                eq(schema.transfer.size, transfer.size),
+                eq(schema.transfer.fingerprint, transfer.fingerprint),
+                reusable(senderId, yield* Clock.currentTimeMillis),
+              ),
+            );
+          if (source === undefined) {
+            return yield* new InvalidUpload();
+          }
+          const each = partSize(transfer.size);
+          const first = (partNumber - 1) * each;
+          return yield* storage.signCopy(
+            transfer.objectKey,
+            { partNumber, uploadId },
+            {
+              key: source.objectKey,
+              range: isSinglePut(transfer.size)
+                ? undefined
+                : { first, last: Math.min(first + each, transfer.size) - 1 },
+            },
+          );
+        }, dieOnDatabaseError),
+
+        stored: Effect.fn("Transfers.stored")(function* stored(
+          senderId: UserId,
+          deliveryId: DeliveryId,
+        ) {
+          yield* Effect.annotateCurrentSpan("delivery.id", deliveryId);
+          const columns = {
+            etag: schema.transfer.etag,
+            fingerprint: schema.transfer.fingerprint,
+            id: schema.transfer.id,
+            size: schema.transfer.size,
+          };
+          const wanted = yield* db
+            .select(columns)
+            .from(schema.delivery)
+            .innerJoin(schema.transfer, eq(schema.transfer.deliveryId, schema.delivery.id))
+            .where(
+              and(
+                eq(schema.delivery.id, deliveryId),
+                eq(schema.delivery.senderId, senderId),
+                sql`+${schema.transfer.state} = 'uploading'`,
+                isNotNull(schema.transfer.fingerprint),
+                // An empty file has nothing to copy.
+                gt(schema.transfer.size, 0),
+              ),
+            );
+          if (wanted.length === 0) {
+            return [];
+          }
+          const prints = db
+            .select({ fingerprint: schema.transfer.fingerprint })
+            .from(schema.transfer)
+            .where(eq(schema.transfer.deliveryId, deliveryId));
+          const found = yield* db
+            .select(columns)
+            .from(schema.delivery)
+            .innerJoin(schema.transfer, eq(schema.transfer.deliveryId, schema.delivery.id))
+            .where(
+              and(
+                reusable(senderId, yield* Clock.currentTimeMillis),
+                // Without an ETag there is nothing to check the local file against.
+                isNotNull(schema.transfer.etag),
+                inArray(schema.transfer.fingerprint, prints),
+              ),
+            )
+            .orderBy(asc(schema.delivery.createdAt));
+          const identity = ({ fingerprint, size }: (typeof found)[number]) =>
+            `${size}:${fingerprint}`;
+          // The newest delivery wins, since its copy usually lives longest.
+          const sources = new Map(found.map((file) => [identity(file), file]));
+          const stored = wanted.flatMap((file): StoredFile[] => {
+            const source = sources.get(identity(file));
+            return source === undefined || source.etag === null
+              ? []
+              : [{ etag: source.etag, sourceId: source.id, transferId: file.id }];
+          });
+          yield* Effect.annotateCurrentSpan("delivery.stored_files", stored.length);
+          return stored;
         }, dieOnDatabaseError),
       });
     }),

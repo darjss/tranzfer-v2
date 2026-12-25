@@ -11,6 +11,7 @@ import PhCopyBold from "~icons/ph/copy-bold";
 import PhFileArrowUpBold from "~icons/ph/file-arrow-up-bold";
 import PhHourglassMediumBold from "~icons/ph/hourglass-medium-bold";
 import PhLinkBreakBold from "~icons/ph/link-break-bold";
+import PhMagnifyingGlassBold from "~icons/ph/magnifying-glass-bold";
 import PhWarningBold from "~icons/ph/warning-bold";
 import PhLockBold from "~icons/ph/lock-bold";
 import PhWifiSlashBold from "~icons/ph/wifi-slash-bold";
@@ -36,6 +37,7 @@ const toneOf: Record<Kind, Tone> = {
   needsFile: "amber",
   paused: "amber",
   ready: "ok",
+  reusing: "blue",
   starting: "blue",
 };
 
@@ -78,6 +80,7 @@ const glyphs: Record<Kind, () => JSX.Element> = {
   needsFile: () => <PhFileArrowUpBold class={icon} />,
   paused: () => <PhWifiSlashBold class={icon} />,
   ready: () => <PhCheckBold class={icon} />,
+  reusing: () => <PhMagnifyingGlassBold class={icon} />,
   starting: () => (
     <PhCircleNotchBold class={cx(icon, css({ _motionSafe: { animation: "spin" } }))} />
   ),

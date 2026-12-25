@@ -10,6 +10,7 @@ import PhArrowSquareOutBold from "~icons/ph/arrow-square-out-bold";
 import PhXBold from "~icons/ph/x-bold";
 
 import { Button, button } from "../ui/Button";
+import { transfers } from "../uploads/store";
 import type { Finished } from "./deliveries";
 import { bytes, emailSummary, emailWords, files, totalSize, untilDate } from "./format";
 import type { Emailed } from "./format";
@@ -311,6 +312,8 @@ export function SendDone(props: {
   update: Update;
 }) {
   const url = () => `${location.origin}${props.delivery.link}`;
+  const skipped = () =>
+    props.delivery.transfers.reduce((sum, { id }) => sum + (transfers[id]?.skipped ?? 0), 0);
   const message = () => {
     const { expiresAt, title } = props.delivery;
     return expiresAt === null
@@ -409,6 +412,9 @@ export function SendDone(props: {
             {files(props.delivery.transfers.length)} · {bytes(totalSize(props.delivery))}
           </span>
           <span>took {tookAt(props.tookMs)}</span>
+          <Show when={skipped() > 0}>
+            <span>{bytes(skipped())} already uploaded, skipped</span>
+          </Show>
           <Show when={props.delivery.expiresAt}>
             {(expiresAt) => <span>link works until {untilDate(expiresAt())}</span>}
           </Show>

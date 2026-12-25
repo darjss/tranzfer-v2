@@ -120,6 +120,8 @@ export const ApiHandlers = Api.toLayer(
         Effect.flatMap(sender, (id) => inbox.files(id, deliveryId)),
       ListSentFiles: ({ deliveryId }) =>
         Effect.flatMap(sender, (id) => asks.sentFiles(id, deliveryId)),
+      ListStored: ({ deliveryId }) =>
+        Effect.flatMap(sender, (id) => transfers.stored(id, deliveryId)),
       OpenBillingPortal: () => Effect.flatMap(sender, billing.portal),
       OpenFileRequest: ({ token }, { headers }) => requests.open(token, clientIp(headers)),
       OpenLink: ({ pageLoad, token, unlock }) => links.open(token, unlock, pageLoad),
@@ -137,6 +139,7 @@ export const ApiHandlers = Api.toLayer(
         ),
       SetLinkPassword: ({ deliveryId, password }) =>
         Effect.flatMap(sender, (id) => deliveries.setPassword(id, deliveryId, password)),
+      SignCopy: (copy) => Effect.flatMap(sender, (id) => transfers.signCopy(id, copy)),
       SignInboxDownload: ({ transferId }) =>
         Effect.flatMap(sender, (id) => inbox.sign(id, transferId)),
       SignRequestUpload: ({ key, request, token }, { headers }) =>
