@@ -12,6 +12,7 @@ import * as Effect from "effect/Effect";
 export const bindingLimits = {
   authRequests: { binding: "AUTH_REQUESTS", namespaceId: 1001, rule: rateLimits.authRequests },
   emailRequests: { binding: "EMAIL_REQUESTS", namespaceId: 1005, rule: rateLimits.emailRequests },
+  inboxSigning: { binding: "INBOX_SIGNING", namespaceId: 1012, rule: rateLimits.inboxSigning },
   interestSignups: {
     binding: "INTEREST_SIGNUPS",
     namespaceId: 1004,

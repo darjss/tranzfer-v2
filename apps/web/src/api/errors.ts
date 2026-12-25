@@ -19,6 +19,7 @@ import {
   plans,
   RateLimited,
   rateLimits,
+  RecipientNotConnected,
   RequestFull,
   RequestNotFound,
   RetentionNotInPlan,
@@ -63,6 +64,7 @@ const ApiErrors = Schema.Union([
   NotUploaded,
   OverPlanLimit,
   RateLimited,
+  RecipientNotConnected,
   RequestFull,
   RequestNotFound,
   RetentionNotInPlan,
@@ -93,6 +95,7 @@ const tooMany = {
   emailRequests: "Too many emails sent at once.",
   emailsAccountPerDay: "Tranzfer has reached its email limit for today.",
   emailsPerDay: `You've reached the limit of ${rateLimits.emailsPerDay.limit} emails a day.`,
+  inboxSigning: "Too many downloads started at once.",
   interestSignups: "Too many sign-ups from your network.",
   invitesPerDay: `You've reached the limit of ${rateLimits.invitesPerDay.limit} invites a day.`,
   newAccounts: "Too many new accounts from your network today.",
@@ -187,6 +190,8 @@ const words = Match.type<ApiError | UploadFailed>().pipe(
     },
     RateLimited: (error) =>
       `${tooMany[error.limit]} Try again in ${wait(error.retryAfterSeconds)}.`,
+    RecipientNotConnected: () =>
+      "You're not connected to everyone you picked anymore. Check who is still selected and send it again.",
     RequestFull: () =>
       "There isn't room for these files in this request right now. Try fewer or smaller files, or ask the person who sent you the link.",
     RequestNotFound: () =>

@@ -18,8 +18,8 @@ import {
   Connection,
   ConnectionId,
   InviteNotFound,
-  InvitePayload,
   InviteRefused,
+  RecipientNotConnected,
 } from "./connection";
 import {
   Delivery,
@@ -33,7 +33,8 @@ import {
   TransferId,
 } from "./delivery";
 import { DeliveryEmail, DeliveryNotShareable, SendDeliveryEmailPayload } from "./email";
-import { InterestJoined, JoinInterestPayload } from "./interest";
+import { InboxDelivery, InboxFile } from "./inbox";
+import { EmailAddress, InterestJoined, JoinInterestPayload } from "./interest";
 import {
   DownloadEvent,
   LinkAccess,
@@ -79,7 +80,12 @@ const requestErrors = [RateLimited, RequestNotFound] as const;
 export class Api extends RpcGroup.make(
   Rpc.make("GetMe", { error: Unauthorized, success: Principal }).middleware(Authenticated),
   Rpc.make("CreateDelivery", {
-    error: Schema.Union([...createErrors, OverPlanLimit, RetentionNotInPlan]),
+    error: Schema.Union([
+      ...createErrors,
+      OverPlanLimit,
+      RecipientNotConnected,
+      RetentionNotInPlan,
+    ]),
     payload: NewDelivery,
     success: Delivery,
   }).middleware(Authenticated),
@@ -178,7 +184,7 @@ export class Api extends RpcGroup.make(
   // Inviting someone who already invited the caller accepts their invite.
   Rpc.make("InviteConnection", {
     error: Schema.Union([InviteRefused, RateLimited]),
-    payload: InvitePayload,
+    payload: Schema.Struct({ email: EmailAddress }),
   }).middleware(Authenticated),
   Rpc.make("AcceptConnection", {
     error: InviteNotFound,
@@ -193,6 +199,32 @@ export class Api extends RpcGroup.make(
   // Ends a connection for both sides, or withdraws the caller's own invite.
   Rpc.make("RemoveConnection", {
     payload: Schema.Struct({ connectionId: ConnectionId }),
+  }).middleware(Authenticated),
+  // Inbox: deliveries sent to the caller by name. The session is the
+  // credential, so a link password doesn't apply. A delivery that isn't ready,
+  // has ended or came from someone no longer connected reads as not found,
+  // like one that was never the caller's.
+  Rpc.make("ListInbox", { success: Schema.Array(InboxDelivery) }).middleware(Authenticated),
+  Rpc.make("ListInboxFiles", {
+    error: DeliveryNotFound,
+    payload: Schema.Struct({ deliveryId: DeliveryId }),
+    success: Schema.Array(InboxFile),
+  }).middleware(Authenticated),
+  // A fresh download URL for one file. It never outlives the delivery.
+  Rpc.make("SignInboxDownload", {
+    error: Schema.Union([DeliveryNotFound, RateLimited]),
+    payload: Schema.Struct({ transferId: TransferId }),
+    success: SignedUrl,
+  }).middleware(Authenticated),
+  // `saved` means the whole file is on the caller's disk. Repeating a report
+  // changes nothing, and a late one still counts after the delivery expired.
+  Rpc.make("ReportInboxDownload", {
+    error: DeliveryNotFound,
+    payload: Schema.Struct({ event: DownloadEvent, transferId: TransferId }),
+  }).middleware(Authenticated),
+  // Takes a delivery off the caller's inbox for good. The sender isn't told.
+  Rpc.make("HideInboxDelivery", {
+    payload: Schema.Struct({ deliveryId: DeliveryId }),
   }).middleware(Authenticated),
   Rpc.make("GetBilling", { success: BillingSummary }).middleware(Authenticated),
   Rpc.make("StartCheckout", {

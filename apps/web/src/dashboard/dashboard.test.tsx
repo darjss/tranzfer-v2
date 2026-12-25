@@ -64,6 +64,7 @@ const delivery = (
   link: `/d/${title}`,
   note: "",
   openCount: 0,
+  recipients: [],
   retentionDays: 3,
   status,
   title,
@@ -142,6 +143,7 @@ const makeWorld = (
           FinalizeTransfer: () => Effect.die("unused"),
           GetBilling: () => Effect.sync(() => billing),
           GetMe: () => Effect.service(CurrentPrincipal),
+          HideInboxDelivery: () => Effect.die("unused"),
           InviteConnection: () => Effect.die("unused"),
           // Like the real one: without an address it needs a session, and
           // this page plays a signed-out visitor.
@@ -155,6 +157,8 @@ const makeWorld = (
             }),
           ListDeliveryEmails: () => Effect.sync(() => emailRows.toReversed()),
           ListFileRequests: () => Effect.succeed([]),
+          ListInbox: () => Effect.succeed([]),
+          ListInboxFiles: () => Effect.die("unused"),
           OpenBillingPortal: () => Effect.die("unused"),
           OpenFileRequest: () => Effect.die("unused"),
           OpenLink: () => Effect.die("unused"),
@@ -167,6 +171,7 @@ const makeWorld = (
               : Effect.fail(new AccessCodeRefused({ reason: "unknown" })),
           RemoveConnection: () => Effect.die("unused"),
           ReportDownload: () => Effect.die("unused"),
+          ReportInboxDownload: () => Effect.die("unused"),
           RequestUploads: () => Effect.die("unused"),
           SendDeliveryEmail: ({ recipients }) =>
             Effect.sync(() => {
@@ -192,6 +197,7 @@ const makeWorld = (
               server[index] = updated;
               return updated;
             }),
+          SignInboxDownload: () => Effect.die("unused"),
           SignRequestUpload: () => Effect.die("unused"),
           SignUpload: () => Effect.die("unused"),
           StartCheckout: () => Effect.die("unused"),

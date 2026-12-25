@@ -18,7 +18,6 @@ import { Database, dieOnDatabaseError, schema } from "@tranzfer/db";
 import { and, eq, gt, isNull, sql } from "drizzle-orm";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
-import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
@@ -28,12 +27,7 @@ import { Attempts } from "./attempts";
 import { isExpired } from "./delivery-views";
 import { LinkTokens } from "./link-tokens";
 import { checkPassword } from "./passwords";
-import { Storage } from "./storage";
-
-// SigV4's ceiling. A browser resumes a paused download with the URL it started
-// with, so a short lifetime broke big downloads; cancel and expiry still end
-// them, because the purge deletes the objects every URL points at.
-const DOWNLOAD_URL_TTL = Duration.days(7);
+import { downloadTtl, Storage } from "./storage";
 
 /** What anyone holding a link can do: unlock it, open it, and tell the sender what they downloaded. */
 export class SharedLinks extends Context.Service<
@@ -150,11 +144,7 @@ export class SharedLinks extends Context.Service<
               title: delivery.title,
             });
           }
-          // A download URL never outlives the link that issued it.
-          const ttl = Duration.min(
-            DOWNLOAD_URL_TTL,
-            Duration.millis(delivery.expiresAt.getTime() - now),
-          );
+          const ttl = downloadTtl(delivery.expiresAt, now);
           const files = yield* Effect.forEach(delivery.transfers, (transfer) =>
             storage
               .signDownload(transfer.objectKey, basename(transfer.path), ttl)

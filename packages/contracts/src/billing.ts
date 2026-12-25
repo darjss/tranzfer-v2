@@ -28,6 +28,7 @@ export const RateLimitName = Schema.Literals([
   "emailRequests",
   "emailsAccountPerDay",
   "emailsPerDay",
+  "inboxSigning",
   "interestSignups",
   "invitesPerDay",
   "newAccounts",
@@ -49,7 +50,7 @@ export type RateLimitName = typeof RateLimitName.Type;
  * invites also have a lower cap of their own, except
  * `emailsAccountPerDay`, which counts every sender together and keeps them
  * under the account's 1,000 a day sending quota with room for the welcome and
- * interest emails. The rest count per sender on the Free plan only, and paid
+ * interest emails. Inbox signing counts per recipient on every plan. The rest count per sender on the Free plan only, and paid
  * or comp plans have none. Cloudflare's rate-limit binding enforces the 10 and 60
  * second windows, the only periods it offers.
  */
@@ -61,6 +62,7 @@ export const rateLimits = {
   emailRequests: { limit: 10, windowSeconds: 60 },
   emailsAccountPerDay: { limit: 800, windowSeconds: 24 * 60 * 60 },
   emailsPerDay: { limit: 50, windowSeconds: 24 * 60 * 60 },
+  inboxSigning: { limit: 200, windowSeconds: 10 },
   interestSignups: { limit: 10, windowSeconds: 60 },
   invitesPerDay: { limit: 20, windowSeconds: 24 * 60 * 60 },
   newAccounts: { limit: 10, windowSeconds: 24 * 60 * 60 },

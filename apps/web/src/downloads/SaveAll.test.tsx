@@ -116,12 +116,15 @@ const makeWorld = (options: { locked?: boolean } = {}) => {
           FinalizeTransfer: () => Effect.die("unused"),
           GetBilling: () => Effect.die("unused"),
           GetMe: () => Effect.die("unused"),
+          HideInboxDelivery: () => Effect.die("unused"),
           InviteConnection: () => Effect.die("unused"),
           JoinInterest: () => Effect.die("unused"),
           ListConnections: () => Effect.die("unused"),
           ListDeliveries: () => Effect.die("unused"),
           ListDeliveryEmails: () => Effect.die("unused"),
           ListFileRequests: () => Effect.succeed([]),
+          ListInbox: () => Effect.succeed([]),
+          ListInboxFiles: () => Effect.die("unused"),
           OpenBillingPortal: () => Effect.die("unused"),
           OpenFileRequest: () => Effect.die("unused"),
           OpenLink: ({ unlock }) =>
@@ -138,9 +141,11 @@ const makeWorld = (options: { locked?: boolean } = {}) => {
               reports.push(`${event} ${path}`);
               reportUnlocks.push(unlock);
             }),
+          ReportInboxDownload: () => Effect.die("unused"),
           RequestUploads: () => Effect.die("unused"),
           SendDeliveryEmail: () => Effect.die("unused"),
           SetLinkPassword: () => Effect.die("unused"),
+          SignInboxDownload: () => Effect.die("unused"),
           SignRequestUpload: () => Effect.die("unused"),
           SignUpload: () => Effect.die("unused"),
           StartCheckout: () => Effect.die("unused"),

@@ -18,6 +18,7 @@ import { Connections } from "./connections";
 import { Deliveries } from "./deliveries";
 import { Emails } from "./emails";
 import { FileRequests } from "./file-requests";
+import { Inbox } from "./inbox";
 import { Interest } from "./interest";
 import { Plans } from "./plans";
 import { SharedLinks } from "./shared-links";
@@ -65,6 +66,7 @@ export const ApiHandlers = Api.toLayer(
     const interest = yield* Interest;
     const requests = yield* FileRequests;
     const connections = yield* Connections;
+    const inbox = yield* Inbox;
     const auth = yield* Auth;
     const sender = Effect.map(CurrentPrincipal, ({ id }) => id);
     return Api.of({
@@ -87,6 +89,8 @@ export const ApiHandlers = Api.toLayer(
         Effect.flatMap(sender, (id) => transfers.finalize(id, transferId)),
       GetBilling: () => Effect.flatMap(sender, billing.summary),
       GetMe: () => Effect.service(CurrentPrincipal),
+      HideInboxDelivery: ({ deliveryId }) =>
+        Effect.flatMap(sender, (id) => inbox.hide(id, deliveryId)),
       InviteConnection: ({ email }) =>
         Effect.flatMap(sender, (id) => connections.invite(id, email)),
       // Without an email the signed-in account's address is used, so a
@@ -107,6 +111,9 @@ export const ApiHandlers = Api.toLayer(
       ListDeliveryEmails: ({ deliveryId }) =>
         Effect.flatMap(sender, (id) => emails.deliveryEmails(id, deliveryId)),
       ListFileRequests: () => Effect.flatMap(sender, requests.list),
+      ListInbox: () => Effect.flatMap(sender, inbox.list),
+      ListInboxFiles: ({ deliveryId }) =>
+        Effect.flatMap(sender, (id) => inbox.files(id, deliveryId)),
       OpenBillingPortal: () => Effect.flatMap(sender, billing.portal),
       OpenFileRequest: ({ token }, { headers }) => requests.open(token, clientIp(headers)),
       OpenLink: ({ pageLoad, token, unlock }) => links.open(token, unlock, pageLoad),
@@ -114,6 +121,8 @@ export const ApiHandlers = Api.toLayer(
       RemoveConnection: ({ connectionId }) =>
         Effect.flatMap(sender, (id) => connections.remove(id, connectionId)),
       ReportDownload: ({ event, path, token, unlock }) => links.report(token, path, event, unlock),
+      ReportInboxDownload: ({ event, transferId }) =>
+        Effect.flatMap(sender, (id) => inbox.report(id, transferId, event)),
       RequestUploads: ({ deliveryIds, token }, { headers }) =>
         requests.uploads(token, clientIp(headers), deliveryIds),
       SendDeliveryEmail: (input) =>
@@ -122,6 +131,8 @@ export const ApiHandlers = Api.toLayer(
         ),
       SetLinkPassword: ({ deliveryId, password }) =>
         Effect.flatMap(sender, (id) => deliveries.setPassword(id, deliveryId, password)),
+      SignInboxDownload: ({ transferId }) =>
+        Effect.flatMap(sender, (id) => inbox.sign(id, transferId)),
       SignRequestUpload: ({ key, request, token }, { headers }) =>
         requests.sign(token, clientIp(headers), key, request),
       SignUpload: ({ key, request }) =>
