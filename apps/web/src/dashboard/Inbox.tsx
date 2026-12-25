@@ -33,11 +33,13 @@ const mono = css({
 });
 
 /** The files of one delivery, read when its row opens. */
-function Files(props: { deliveryId: DeliveryId }) {
+function Files(props: { deliveryId: DeliveryId; filesSaved: number }) {
   const runtime = useContext(RuntimeContext);
   const listed = createMemo(
     () => {
-      const { deliveryId } = props;
+      const { deliveryId, filesSaved } = props;
+      // A poll that counts more saved files means the labels here are old.
+      void filesSaved;
       return runEffect(ApiClient.use((api) => retryTransport(api.ListInboxFiles({ deliveryId }))));
     },
     { name: "Inbox.files" },
@@ -219,7 +221,7 @@ function Item(props: {
       </Show>
       <Show when={open() && props.delivery.status === "ready"}>
         <div class={css({ gridColumn: "[1 / -1]", minW: "0" })}>
-          <Files deliveryId={props.delivery.id} />
+          <Files deliveryId={props.delivery.id} filesSaved={props.delivery.filesSaved} />
         </div>
       </Show>
       <Show when={problem()}>

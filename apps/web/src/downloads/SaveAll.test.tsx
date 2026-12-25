@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from "@effect/vitest";
+import { afterEach, describe, expect, it } from "@effect/vitest";
 import { assertBudget, captureArtifact } from "@solidjs/diagnostics";
 import "@solidjs/diagnostics/vitest";
 import { cleanup, fireEvent, render, screen, within } from "@solidjs/testing-library";
@@ -21,15 +21,26 @@ import * as ManagedRuntime from "effect/ManagedRuntime";
 import * as HttpServerRequest from "effect/http/HttpServerRequest";
 import * as RpcTest from "effect/rpc/RpcTest";
 import { flush } from "solid-js";
+import { vi } from "vite-plus/test";
 
 import { ApiClient } from "../api/client";
 import { RuntimeContext } from "../api/solid-effect";
 import { Uploads } from "../uploads/uploads";
-import type { Folder, SavedFile } from "./save-folder";
+import type { Folder, Remembered, SavedFile } from "./save-folder";
 import { LinkPage } from "../routes/d/[token]";
 import { Previews, previewKind } from "./Previews";
 import { SaveAll } from "./SaveAll";
 import { Unlock } from "./Unlock";
+
+// jsdom has no IndexedDB. This remembers what a save did across renders, like a reload.
+const remembered = vi.hoisted(() => new Map<string, Remembered>());
+vi.mock("idb-keyval", () => ({
+  createStore: () => undefined,
+  get: async (key: string) => await Promise.resolve(remembered.get(key)),
+  set: async (key: string, value: Remembered) => {
+    await Promise.resolve(remembered.set(key, value));
+  },
+}));
 
 const source = new Map([
   ["Card/A001/clip1.mov", 3000],
@@ -84,13 +95,18 @@ const makeDisk = () => {
       return await Promise.resolve(folderAt(`${prefix}${child}/`, child));
     },
     getFileHandle: async (child) => {
-      const path = `${prefix}${child}`;
+      // Names differ by case only on Linux; macOS and Windows open the same file.
+      const wanted = `${prefix}${child}`;
+      const path =
+        [...files.keys()].find((known) => known.toLowerCase() === wanted.toLowerCase()) ?? wanted;
       files.set(path, files.get(path) ?? new Uint8Array());
       return await Promise.resolve(fileAt(path));
     },
+    isSameEntry: async (other) => await Promise.resolve(other === root),
     name,
   });
-  return { files, folders, root: folderAt("", "Recipient") };
+  const root = folderAt("", "Recipient");
+  return { files, folders, root };
 };
 
 // A link with a password: the right one trades for this unlock, and only it opens the link.
@@ -226,6 +242,7 @@ const makeWorld = (options: { locked?: boolean } = {}) => {
 
 afterEach(() => {
   cleanup();
+  remembered.clear();
   vi.restoreAllMocks();
   window.showDirectoryPicker = undefined;
 });
@@ -245,6 +262,11 @@ describe("SaveAll", () => {
       // A reload left clip1 whole and clip2 two thousand bytes in.
       disk.files.set("Card/A001/clip1.mov", bytesOf("Card/A001/clip1.mov"));
       disk.files.set("Card/A001/clip2.mov", bytesOf("Card/A001/clip2.mov").slice(0, 2000));
+      const deliveryId = DeliveryId.make(crypto.randomUUID());
+      remembered.set(viaLink ? TOKEN : deliveryId, {
+        names: new Map([...source.keys()].map((path) => [path, path])),
+        root: disk.root,
+      });
       window.showDirectoryPicker = async () => await Promise.resolve(disk.root);
       const ranges = new Map<string, string | null>();
       vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
@@ -260,11 +282,7 @@ describe("SaveAll", () => {
       render(() => (
         <RuntimeContext value={runtime}>
           <SaveAll
-            access={
-              viaLink
-                ? { token: TOKEN, unlock }
-                : { deliveryId: DeliveryId.make(crypto.randomUUID()) }
-            }
+            access={viaLink ? { token: TOKEN, unlock } : { deliveryId }}
             delivery={delivery}
           />
         </RuntimeContext>
@@ -309,6 +327,57 @@ describe("SaveAll", () => {
       await runtime.dispose();
     },
   );
+
+  // Ways a second delivery could spoil files already in the folder: a same-size
+  // file counts as saved, a shorter one gets the new bytes appended, a longer
+  // one is overwritten, and two names differing only by case share one file.
+  it("never touches files another delivery left in the folder", async () => {
+    const disk = makeDisk();
+    const theirs = new Map([
+      ["Card/A001/clip1.mov", new Uint8Array(3000).fill(1)],
+      ["Card/A001/clip2.mov", new Uint8Array(2000).fill(2)],
+      ["Card/B002/clip3.mov", new Uint8Array(9000).fill(3)],
+      ["NOTES.txt", new Uint8Array(10).fill(4)],
+    ]);
+    for (const [path, content] of theirs) {
+      disk.files.set(path, content);
+    }
+    window.showDirectoryPicker = async () => await Promise.resolve(disk.root);
+    const asked: string[] = [];
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const path = new Request(input).url.replace("https://r2.test/", "");
+      asked.push(`${path} ${new Headers(init?.headers).get("range") ?? "whole"}`);
+      return await Promise.resolve(new Response(bytesOf(path)));
+    });
+    const { runtime } = makeWorld();
+    const access = { deliveryId: DeliveryId.make(crypto.randomUUID()) };
+    const save = async () => {
+      render(() => (
+        <RuntimeContext value={runtime}>
+          <SaveAll access={access} delivery={delivery} />
+        </RuntimeContext>
+      ));
+      screen.getByRole("button", { name: "Download all" }).click();
+      expect(await screen.findByRole("status")).toHaveTextContent("All 4 files are in Recipient.");
+      cleanup();
+    };
+    const expected = Object.fromEntries([
+      ...theirs,
+      ["Card/A001/clip1 (2).mov", bytesOf("Card/A001/clip1.mov")],
+      ["Card/A001/clip2 (2).mov", bytesOf("Card/A001/clip2.mov")],
+      ["Card/B002/clip3 (2).mov", bytesOf("Card/B002/clip3.mov")],
+      ["notes (2).txt", bytesOf("notes.txt")],
+    ]);
+    await save();
+    expect(Object.fromEntries(disk.files)).toEqual(expected);
+    expect(asked.toSorted()).toEqual([...source.keys()].map((path) => `${path} whole`).toSorted());
+
+    // Saving the same delivery again finds its own copies and fetches nothing.
+    await save();
+    expect(Object.fromEntries(disk.files)).toEqual(expected);
+    expect(asked).toHaveLength(source.size);
+    await runtime.dispose();
+  });
 
   it("tells a save that outlived its unlock to unlock again", async () => {
     window.showDirectoryPicker = async () => await Promise.resolve(makeDisk().root);

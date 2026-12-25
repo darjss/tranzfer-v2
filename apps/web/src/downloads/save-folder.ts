@@ -6,9 +6,12 @@ import type {
   LinkAccess,
   SharedFile,
 } from "@tranzfer/contracts";
+import * as Arr from "effect/Array";
 import * as Data from "effect/Data";
 import * as Effect from "effect/Effect";
 import * as Predicate from "effect/Predicate";
+import { createStore, get, set } from "idb-keyval";
+import type { UseStore } from "idb-keyval";
 
 import { ApiClient } from "../api/client";
 import type { ApiError } from "../api/errors";
@@ -33,6 +36,7 @@ export interface SavedFile {
 export interface Folder {
   readonly getDirectoryHandle: (name: string, options: { create: true }) => Promise<Folder>;
   readonly getFileHandle: (name: string, options: { create: true }) => Promise<SavedFile>;
+  readonly isSameEntry: (other: Folder) => Promise<boolean>;
   readonly name: string;
 }
 
@@ -97,8 +101,78 @@ const makeFolders = Effect.fn("SaveFolder.folders")(function* makeFolders(
   return folders;
 });
 
+// Which names a delivery's files got in the folder it was last saved to. Size
+// alone can't tell its half-saved file from another delivery's file of the same
+// name, so only a name listed here is ever resumed or written over.
+export interface Remembered {
+  readonly names: ReadonlyMap<string, string>;
+  readonly root: Folder;
+}
+
+// Created on first use: this module also loads during SSR, without IndexedDB.
+let store: UseStore | undefined;
+const idb = () => (store ??= createStore("tranzfer-saves", "folders"));
+
+// Best effort. Without the record a second save makes copies, never a mix-up.
+const recall = (key: string, root: Folder) =>
+  Effect.tryPromise(async () => {
+    const found = await get<Remembered>(key, idb());
+    return found !== undefined && (await root.isSameEntry(found.root)) ? found.names : undefined;
+  }).pipe(
+    Effect.catch((error) => Effect.logWarning("save folder recall failed", error)),
+    Effect.map((names) => names ?? new Map<string, string>()),
+  );
+
+const numbered = (path: string, copy: number) => {
+  const name = basename(path);
+  const dot = name.lastIndexOf(".");
+  const stem = dot > 0 ? name.slice(0, dot) : name;
+  return `${path.slice(0, -name.length)}${stem} (${copy})${name.slice(stem.length)}`;
+};
+
+// macOS and Windows treat these spellings as one file.
+const spelling = (path: string) => path.normalize("NFC").toLowerCase();
+
+/** Gives every file a name in the folder that holds nothing else, and remembers it before any byte is written. */
+const nameFiles = Effect.fn("SaveFolder.names")(function* nameFiles(
+  root: Folder,
+  folders: ReadonlyMap<string, Folder>,
+  key: string,
+  paths: readonly string[],
+) {
+  const before = yield* recall(key, root);
+  const names = new Map<string, string>();
+  const targets: SavedFile[] = [];
+  const taken = new Set([...before.values()].map(spelling));
+  for (const path of paths) {
+    const folder = folders.get(parent(path)) ?? root;
+    const open = (name: string) =>
+      disk(path, async () => await folder.getFileHandle(basename(name), { create: true }));
+    let name = before.get(path);
+    let target = name === undefined ? undefined : yield* open(name);
+    for (let copy = 1; name === undefined || target === undefined; copy += 1) {
+      const candidate = copy === 1 ? path : numbered(path, copy);
+      if (!taken.has(spelling(candidate))) {
+        const found = yield* open(candidate);
+        // Empty is a name nobody used, or a save that stopped before its first commit.
+        if ((yield* disk(path, async () => await found.getFile())).size === 0) {
+          name = candidate;
+          target = found;
+        }
+      }
+    }
+    taken.add(spelling(name));
+    names.set(path, name);
+    targets.push(target);
+  }
+  yield* Effect.tryPromise(async () => {
+    await set(key, { names, root } satisfies Remembered, idb());
+  }).pipe(Effect.catch((error) => Effect.logWarning("save folder remember failed", error)));
+  return targets;
+});
+
 /**
- * Brings one file on disk up to its full size. What is already there counts:
+ * Brings one file on disk up to its full size. What this delivery already saved counts:
  * a full-size file is skipped, a shorter one continues with a Range request.
  * Whatever arrived before a failure is committed, so the retry carries on.
  */
@@ -223,6 +297,8 @@ export type SaveAccess = LinkAccess | { readonly deliveryId: DeliveryId };
 
 interface Source<File> {
   readonly files: Effect.Effect<readonly File[], ApiError>;
+  /** The same delivery has the same key after a reload. */
+  readonly key: string;
   /** Runs after a failed attempt, before the next one. */
   readonly renew: Effect.Effect<unknown, ApiError>;
   readonly report: (file: File, event: DownloadEvent) => Effect.Effect<void, ApiError>;
@@ -244,6 +320,7 @@ const fromLink = (api: ApiClient["Service"], link: LinkAccess): Source<SharedFil
   );
   return {
     files: open,
+    key: link.token,
     renew: open,
     report: ({ path }, event) => api.ReportDownload({ event, path, ...link }),
     sign: (file) => Effect.sync(() => urls.get(file.path) ?? file.url),
@@ -253,6 +330,7 @@ const fromLink = (api: ApiClient["Service"], link: LinkAccess): Source<SharedFil
 // The inbox signs one file at a time, so every attempt gets a fresh URL.
 const fromInbox = (api: ApiClient["Service"], deliveryId: DeliveryId): Source<InboxFile> => ({
   files: api.ListInboxFiles({ deliveryId }),
+  key: deliveryId,
   renew: Effect.void,
   report: ({ id }, event) => api.ReportInboxDownload({ event, transferId: id }),
   sign: ({ id }) => Effect.map(api.SignInboxDownload({ transferId: id }), ({ url }) => url),
@@ -266,10 +344,9 @@ const saveFrom = Effect.fn("SaveFolder.save")(function* saveFrom<
   report: (progress: { bytes: number; current: string; files: number }) => void,
 ) {
   const files = yield* retryTransport(source.files);
-  const folders = yield* makeFolders(
-    root,
-    files.map((file) => file.path),
-  );
+  const paths = files.map((file) => file.path);
+  const folders = yield* makeFolders(root, paths);
+  const targets = yield* nameFiles(root, folders, source.key, paths);
 
   const progress = { bytes: 0, current: "", files: 0 };
   let shownAt = 0;
@@ -285,15 +362,10 @@ const saveFrom = Effect.fn("SaveFolder.save")(function* saveFrom<
   const tell = (file: File, event: DownloadEvent) =>
     source.report(file, event).pipe(Effect.ignore({ log: true }), Effect.forkDetach);
 
-  const saveOne = Effect.fn("SaveFolder.file")(function* saveOne(file: File) {
+  const saveOne = Effect.fn("SaveFolder.file")(function* saveOne(file: File, target: SavedFile) {
     progress.current = file.path;
     show(true);
     yield* tell(file, "started");
-    const folder = folders.get(parent(file.path)) ?? root;
-    const target = yield* disk(
-      file.path,
-      async () => await folder.getFileHandle(basename(file.path), { create: true }),
-    );
     let counted = 0;
     const onDisk = (bytes: number) => {
       progress.bytes += bytes - counted;
@@ -315,7 +387,10 @@ const saveFrom = Effect.fn("SaveFolder.save")(function* saveFrom<
     show(true);
   });
 
-  yield* Effect.all(files.map(saveOne), { concurrency: PARALLEL_FILES, discard: true });
+  yield* Effect.forEach(Arr.zip(files, targets), ([file, target]) => saveOne(file, target), {
+    concurrency: PARALLEL_FILES,
+    discard: true,
+  });
 });
 
 /**
