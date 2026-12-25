@@ -356,7 +356,7 @@ export const kindWords: Record<Kind, { readonly label: string; readonly detail: 
   reusing: {
     detail:
       "These look like files you already have stored. We compare every byte, then copy the ones that match instead of uploading them.",
-    label: "Checking files you already uploaded",
+    label: "Checking and copying stored files",
   },
   // No speed or time left until R2 has acknowledged real parts.
   starting: { detail: "", label: "Starting…" },

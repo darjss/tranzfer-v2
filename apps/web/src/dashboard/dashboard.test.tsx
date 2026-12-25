@@ -827,7 +827,7 @@ describe("dashboard reactivity", () => {
       </RuntimeContext>
     ));
     flush();
-    expect(screen.getByText("Checking files you already uploaded")).toBeInTheDocument();
+    expect(screen.getByText("Checking and copying stored files")).toBeInTheDocument();
 
     const { artifact } = await captureArtifact(
       () => {

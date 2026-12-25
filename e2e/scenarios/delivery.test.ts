@@ -460,7 +460,6 @@ layer(Target.layer)("staging deliveries", (it) => {
           const copy = (transfer: typeof secondClip, sourceId: TransferId, bytes: Buffer) =>
             Effect.gen(function* copyAll() {
               const mpuId = yield* createUpload(api, transfer.objectKey);
-              const began = Date.now();
               const etags = yield* Effect.forEach(
                 partsOf(bytes),
                 (part, index) =>
@@ -483,7 +482,6 @@ layer(Target.layer)("staging deliveries", (it) => {
                   }),
                 { concurrency: 6 },
               );
-              yield* Effect.log(`R2 copied ${bytes.length} bytes in ${Date.now() - began} ms`);
               yield* complete(transfer.objectKey, mpuId, etags);
               return yield* finalize(api, transfer.id);
             });

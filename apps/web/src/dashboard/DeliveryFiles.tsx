@@ -41,7 +41,12 @@ export function DeliveryFiles(props: { transfers: Delivery["transfers"] }) {
               const progress = transfers[transfer.id];
               return progress === undefined ? undefined : reuseWords(transfer.size, progress);
             });
-            const kind = () => fileKind[status()._tag];
+            const kind = () => {
+              const phase = transfers[transfer.id]?.phase;
+              return phase === "checking" || phase === "copying"
+                ? "reusing"
+                : fileKind[status()._tag];
+            };
             return (
               <li
                 class={css({
