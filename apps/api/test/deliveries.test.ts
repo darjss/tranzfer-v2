@@ -1842,6 +1842,7 @@ layer(emailsLayer)("Inbox", (it) => {
       // On its way: listed, and nothing more.
       expect(yield* inbox.list(rae)).toMatchObject([
         {
+          connectionId: rowId,
           expiresAt: null,
           fileCount: 2,
           filesSaved: 0,

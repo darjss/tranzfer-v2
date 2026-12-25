@@ -1,6 +1,8 @@
 import type { DeliveryRefusal } from "@tranzfer/contracts";
 import * as Match from "effect/Match";
 
+import { FolderItemState, FolderState } from "../shared/folders";
+import type { CannotUseFolder, Folder } from "../shared/folders";
 import type { CannotSend, Job, Problem } from "../shared/transfers";
 import { JobState } from "../shared/transfers";
 
@@ -167,10 +169,14 @@ export const stateWords = (job: Job) => {
       `${amount} · ${paceWords(job, bytesPerSecond, inFlight)}`,
     Paused: () => `Paused. ${amount} uploaded, and it stays uploaded.`,
     Stopped: ({ file, problem }) => problemWords[problem](file ?? "a file"),
-    Waiting: ({ reason }) =>
-      reason === "offline"
+    Waiting: ({ reason }) => {
+      if (reason === "rate") {
+        return "You've sent a lot of deliveries lately. This one goes by itself once there's room for it.";
+      }
+      return reason === "offline"
         ? `Connection lost. We'll continue when you're back online. ${amount} uploaded.`
-        : `Tranzfer isn't answering. We'll keep trying. ${amount} uploaded.`,
+        : `Tranzfer isn't answering. We'll keep trying. ${amount} uploaded.`;
+    },
   })(job.state);
 };
 
@@ -194,4 +200,53 @@ export const cannotSendWords = (reason: CannotSend["reason"]) => {
   return reason === "unreadable"
     ? "We couldn't read all of it, or it is still changing. Try again when it's done."
     : refusalWords(reason);
+};
+
+export const folderWords = ({ kind, person, sent, state }: Folder) =>
+  FolderState.match({
+    Disconnected: () =>
+      kind === "send"
+        ? `Paused. You and ${person} are no longer connected, so nothing is sent from here. Connect again on tranzfer.app, then press Resume.`
+        : `Paused. You and ${person} are no longer connected, so nothing lands here. Connect again on tranzfer.app, then press Resume.`,
+    Missing: () =>
+      "We can't find this folder. Reconnect its disk or put the folder back, and we'll continue from here.",
+    Paused: () =>
+      kind === "send"
+        ? "Paused. What you put in it waits until you press Resume."
+        : `Paused. What ${person} sends waits in your inbox until you press Resume.`,
+    Watching: () => {
+      if (kind === "land") {
+        return `What ${person} sends lands here by itself.`;
+      }
+      return sent === 0 ? "Waiting for files." : `Waiting for more files. ${sent} sent so far.`;
+    },
+  })(state);
+
+export const removeFolderWords = ({ kind, person }: Folder) =>
+  kind === "send"
+    ? "Stop sending from this folder? Nothing in it gets deleted, and what is on its way still arrives."
+    : `Stop saving here by itself? Nothing in the folder gets deleted. What ${person} sends next waits in your inbox.`;
+
+export const folderItemWords = FolderItemState.match({
+  Changed: () => "Changed since it was sent. The new version isn't sent.",
+  Offered: () => "Not sent.",
+  Offline: () => "Ready. It goes once we can reach Tranzfer.",
+  Refused: ({ reason }) => {
+    if (reason === "empty") {
+      return "There are no files in it to send. Shortcuts aren't sent, only the files themselves.";
+    }
+    return reason === "unreadable"
+      ? "We can't read all of it yet. We'll keep trying."
+      : cannotSendWords(reason);
+  },
+  Settling: () => "Waiting until it stops changing.",
+});
+
+export const folderRefusalWords: Record<CannotUseFolder["reason"], string> = {
+  disconnected: "You're no longer connected to that person, so we didn't use the folder.",
+  disk: "That is a whole disk. Make a folder on it and choose that one.",
+  offline: "We couldn't reach Tranzfer to set that up. Try again when you're online.",
+  overlap:
+    "That folder is inside another one you use here, or around it, so files could go to the wrong person. Choose a separate folder.",
+  unreadable: "We couldn't open that folder. Check that it's still there, or choose another one.",
 };

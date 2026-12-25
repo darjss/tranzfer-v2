@@ -7,6 +7,7 @@ import { Account, Intent } from "../shared/snapshot";
 import type { Notice, Snapshot } from "../shared/snapshot";
 import { Button } from "./Button";
 import { Card } from "./Card";
+import { Folders } from "./Folders";
 import { Inbox } from "./Inbox";
 import { Jobs } from "./Jobs";
 import { Mark } from "./Mark";
@@ -94,6 +95,7 @@ const SignedIn = (props: {
     <Jobs jobs={props.snapshot.jobs} send={props.send} />
     <Card desk={props.snapshot.cards} send={props.send} />
     <Inbox inbox={props.snapshot.inbox} send={props.send} />
+    <Folders send={props.send} snapshot={props.snapshot} />
   </>
 );
 

@@ -220,14 +220,15 @@ const make = Effect.gen(function* makeDownloads() {
 
   /** The unfinished file beside its future name. The row has its random name before it exists. */
   const reserve = Effect.fn("Downloads.reserve")(function* reserve(
-    root: string,
+    find: () => Promise<string>,
     file: DownloadFile,
   ) {
     if (file.temp !== null) {
       return file.temp;
     }
     const folder = yield* naming.withPermit(
-      disk(file.path, async () => await enterFolders(root, file.path)),
+      // Looked up for each file: the disk may have gone since the last one.
+      disk(file.path, async () => await enterFolders(await find(), file.path)),
     );
     return store.reserve(file, folder);
   });
@@ -353,11 +354,11 @@ const make = Effect.gen(function* makeDownloads() {
 
   /** Saves a file without downloading it, from one this app saved before. False when none will do. */
   const reuse = Effect.fn("Downloads.reuse")(function* reuse(
-    root: string,
+    find: () => Promise<string>,
     file: DownloadFile,
     saved: readonly string[],
   ) {
-    const temp = yield* reserve(root, file);
+    const temp = yield* reserve(find, file);
     for (const path of saved) {
       const copied = yield* copySaved(file, temp, path).pipe(
         Effect.ensuring(
@@ -378,7 +379,7 @@ const make = Effect.gen(function* makeDownloads() {
   }, copying.withPermits(1));
 
   /** Brings one file from wherever its row stands to its final name. */
-  const saveFile = (root: string) =>
+  const saveFile = (find: () => Promise<string>) =>
     Effect.fn("Downloads.file")(
       function* saveFile(stale: DownloadFile) {
         const file = current(stale);
@@ -386,7 +387,7 @@ const make = Effect.gen(function* makeDownloads() {
           store.setSaved(file);
           return;
         }
-        const temp = yield* reserve(root, file);
+        const temp = yield* reserve(find, file);
         const folder = dirname(temp);
         yield* Effect.scoped(
           Effect.gen(function* fill() {
@@ -468,7 +469,8 @@ const make = Effect.gen(function* makeDownloads() {
     );
     const placed = yield* disk(
       null,
-      async () => await inOwnFolder(await findFolder(folder), files, job.title, job.version),
+      async () =>
+        await inOwnFolder(await findFolder(folder, job.mount), files, job.title, job.version),
     );
     store.addDownloads(
       job.key,
@@ -509,7 +511,7 @@ const make = Effect.gen(function* makeDownloads() {
 
     /** Brings a job from wherever its rows stand to a saved and reported delivery. */
     run: Effect.fn("Downloads.run")(function* run(job: JobRow) {
-      const { folder } = job;
+      const { folder, mount } = job;
       if (folder === null) {
         return yield* new Blocked({ file: null, problem: "unknown" });
       }
@@ -518,6 +520,7 @@ const make = Effect.gen(function* makeDownloads() {
       }
       const pending = store.downloads(job.key).filter(({ state }) => state === "pending");
       if (pending.length > 0) {
+        const find = async () => await findFolder(folder, mount);
         // What is on its way already goes on from there.
         const saved = new Map(
           pending.flatMap((file) => {
@@ -531,8 +534,8 @@ const make = Effect.gen(function* makeDownloads() {
           }),
         );
         const missing = pending.filter(({ id }) => !saved.has(id));
-        const root = yield* disk(null, async () => {
-          const found = await findFolder(folder);
+        yield* disk(null, async () => {
+          const found = await find();
           if (pending.some(({ bytes }) => bytes > 0) && (await isEmpty(found))) {
             throw new Blocked({ file: null, problem: "folderGone" });
           }
@@ -542,9 +545,8 @@ const make = Effect.gen(function* makeDownloads() {
             missing.reduce((total, { bytes, size }) => total + size - bytes, 0),
             null,
           );
-          return found;
         });
-        const save = saveFile(root);
+        const save = saveFile(find);
         // Side by side, so hashing never holds up what has to be downloaded.
         const lanes = [missing, pending.filter(({ id }) => saved.has(id))];
         yield* eachOf(lanes, lanes.length, (files) =>
@@ -552,7 +554,7 @@ const make = Effect.gen(function* makeDownloads() {
             const paths = saved.get(file.id);
             return paths === undefined
               ? save(file)
-              : Effect.flatMap(reuse(root, file, paths), (kept) =>
+              : Effect.flatMap(reuse(find, file, paths), (kept) =>
                   kept ? Effect.void : save(file),
                 );
           }),
@@ -581,7 +583,7 @@ const make = Effect.gen(function* makeDownloads() {
         const target = store.downloads(job.key).find(({ state }) => state !== "pending")?.target;
         return job.folder === null || target === undefined || target === null
           ? null
-          : landmark(await findFolder(job.folder), target);
+          : landmark(await findFolder(job.folder, job.mount), target);
       }).pipe(Effect.orElseSucceed(() => null)),
   };
 });

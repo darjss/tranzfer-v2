@@ -12,9 +12,17 @@ import * as Stream from "effect/Stream";
 
 import { CardStage } from "../shared/cards";
 import { SNAPSHOT } from "../shared/channels";
+import type { Folder } from "../shared/folders";
 import type { Arrival, Job } from "../shared/transfers";
 import { AccountHolder } from "./account";
-import { announce, announceArrivals, announceCard, keepAwake, trayWords } from "./presence";
+import {
+  announce,
+  announceArrivals,
+  announceCard,
+  announceFolders,
+  keepAwake,
+  trayWords,
+} from "./presence";
 import { startedHidden, startsAtLogin } from "./start-at-login";
 import { Transfers } from "./transfers";
 import { View } from "./view";
@@ -64,6 +72,7 @@ export class Shell extends Context.Service<
       let quitting = false;
       let tray: Tray | undefined;
       let window: BrowserWindow | undefined;
+      let folders: readonly Folder[] = [];
       let inbox: readonly Arrival[] | null = null;
       let jobs: readonly Job[] = [];
       let card: CardStage = CardStage.cases.Choosing.make({ stopped: false });
@@ -193,13 +202,18 @@ export class Shell extends Context.Service<
       powerMonitor.on("resume", () => run(account.recheck));
 
       yield* Stream.runForEach(view.changes, (snapshot) => {
+        const settled = inbox !== null;
+        if (snapshot.folders !== folders) {
+          announceFolders(folders, snapshot.folders, () => run(open));
+          ({ folders } = snapshot);
+        }
         if (snapshot.inbox !== inbox) {
           announceArrivals(inbox, snapshot.inbox, () => run(open));
           ({ inbox } = snapshot);
         }
         const { stage } = snapshot.cards;
         if (snapshot.jobs !== jobs || stage !== card) {
-          announce(jobs, snapshot.jobs, () => run(open));
+          announce(jobs, snapshot.jobs, settled, () => run(open));
           announceCard(card, stage, () => run(open));
           keepAwake(snapshot.jobs, stage);
           ({ jobs } = snapshot);

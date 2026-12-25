@@ -522,7 +522,8 @@ const make = Effect.gen(function* makeUploads() {
           DeliveryNotRevivable: blocked("unknown"),
           DeliveryRefused: blocked("refused"),
           OverPlanLimit: blocked("plan"),
-          RateLimited: blocked("rate"),
+          // A send folder reaches the limit with nobody there to press Retry.
+          RateLimited: () => Effect.fail(new Stalled({ reason: "rate" })),
           RecipientNotConnected: blocked("people"),
           RetentionNotInPlan: blocked("plan"),
         }),

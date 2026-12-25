@@ -1,4 +1,4 @@
-import type { UserId } from "@tranzfer/contracts";
+import type { InboxDelivery, UserId } from "@tranzfer/contracts";
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
 import * as Duration from "effect/Duration";
@@ -12,7 +12,7 @@ import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
 
 import { JobState } from "../shared/transfers";
-import type { EngineStatus, Job, JobAction, Problem } from "../shared/transfers";
+import type { Job, JobAction, Problem } from "../shared/transfers";
 import { Downloads } from "./downloads";
 import { Inbox } from "./inbox";
 import { JobStore } from "./job-store";
@@ -23,6 +23,8 @@ import { Session } from "./session";
 import { Uploads } from "./uploads";
 
 const LONGEST_WAIT = Duration.seconds(30);
+/** A limit counts by the hour or the day. */
+const RATE_WAIT = Duration.minutes(5);
 /** How many refusals in a row, each with a fresh signature, are an answer. */
 const REFUSALS = 5;
 /** At most two reports a second, however fast parts land. */
@@ -111,7 +113,11 @@ const make = Effect.gen(function* makeJobs() {
         } else {
           live.show(key, JobState.cases.Waiting.make({ reason: trouble.reason }));
         }
-        yield* Effect.sleep(Duration.min(Duration.seconds(2 ** misses), LONGEST_WAIT));
+        yield* Effect.sleep(
+          trouble.reason === "rate"
+            ? RATE_WAIT
+            : Duration.min(Duration.seconds(2 ** misses), LONGEST_WAIT),
+        );
         misses += 1;
       }
     }).pipe(
@@ -214,37 +220,30 @@ const make = Effect.gen(function* makeJobs() {
     const taken = new Set(
       listed.flatMap(({ delivery, kind }) => (kind === "download" ? [delivery] : [])),
     );
-    const waiting = Option.map(yield* inbox.latest, (deliveries) =>
-      deliveries.map(
-        ({
-          expiresAt,
-          fileCount,
-          filesSaved,
-          id,
-          senderName,
-          status: at,
-          title,
-          totalBytes,
-          version,
-        }) => ({
-          bytes: totalBytes,
-          expiresAt: expiresAt === null ? null : expiresAt.getTime(),
-          fileCount,
-          filesSaved,
-          id,
-          ready: at === "ready",
-          sender: senderName,
-          taken: taken.has(id),
-          title,
-          version,
-        }),
-      ),
+    const lands = (delivery: InboxDelivery) =>
+      delivery.status === "ready" &&
+      Option.isSome(principal) &&
+      store.landing(principal.value.id, delivery) !== undefined;
+    const waiting = Option.map((yield* inbox.latest).deliveries, (deliveries) =>
+      deliveries.map((delivery) => ({
+        bytes: delivery.totalBytes,
+        expiresAt: delivery.expiresAt === null ? null : delivery.expiresAt.getTime(),
+        fileCount: delivery.fileCount,
+        filesSaved: delivery.filesSaved,
+        id: delivery.id,
+        ready: delivery.status === "ready",
+        sender: delivery.senderName,
+        // One that lands by itself has its job in a moment.
+        taken: taken.has(delivery.id) || lands(delivery),
+        title: delivery.title,
+        version: delivery.version,
+      })),
     );
     return {
       inbox: Option.getOrNull(waiting),
       jobs: listed.map(summary),
       signedIn: Option.isSome(principal),
-    } satisfies EngineStatus;
+    };
   });
 
   /** Runs with a job of whoever is signed in. Anyone else's reads as none. */
@@ -272,7 +271,7 @@ const make = Effect.gen(function* makeJobs() {
             if (store.job(key, job.account)?.state === "done") {
               store.remove(key);
             } else {
-              store.setState(key, "cancelling");
+              store.cancel(key, "offered");
               yield* start(key, job.account);
             }
             // A whole object storage changed can't be replaced, only cancelled.
@@ -292,6 +291,25 @@ const make = Effect.gen(function* makeJobs() {
         }).pipe(turn.withPermits(1)),
       ),
     link: (key: number) => withJob(key, (job) => Effect.succeed(job.link)),
+    /**
+     * Ends an upload whose source changed on the way, so its item in the send
+     * folder waits again and goes as a new delivery. One whose files all arrived
+     * first stays: its people have it already.
+     */
+    recall: (key: number) =>
+      withJob(key, (job) =>
+        Effect.gen(function* recall() {
+          yield* FiberMap.remove(fibers, key);
+          const { fileCount, filesDone } = store.totals(job);
+          if (filesDone < fileCount) {
+            store.cancel(key, "waiting");
+          }
+          if (store.job(key, job.account)?.state !== "done") {
+            yield* start(key, job.account);
+          }
+          live.changed();
+        }).pipe(turn.withPermits(1)),
+      ),
     /** Runs a job that was just stored. */
     start: (key: number) => withJob(key, (job) => turn.withPermit(start(key, job.account))),
     /** How everything stands, now and after each change. One reader: main. */

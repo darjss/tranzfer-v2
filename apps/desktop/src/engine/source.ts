@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { open, readdir, realpath, stat } from "node:fs/promises";
+import { lstat, open, readdir, realpath, stat } from "node:fs/promises";
 import type { FileHandle } from "node:fs/promises";
 import { basename, join, resolve } from "node:path";
 
@@ -20,7 +20,7 @@ import { Blocked, Stalled } from "./trouble";
 
 const CHUNK = 1024 * 1024;
 
-const isMissing = Schema.is(Schema.Struct({ code: Schema.Literals(["ENOENT", "ENOTDIR"]) }));
+export const isMissing = Schema.is(Schema.Struct({ code: Schema.Literals(["ENOENT", "ENOTDIR"]) }));
 
 const readFully = async (handle: FileHandle, start: number, end: number) => {
   const bytes = new Uint8Array(end - start);
@@ -42,13 +42,14 @@ const sourceOf = (handle: FileHandle, size: number): FileSource => ({
 });
 
 const NS_PER_MS = 1_000_000n;
+const modified = (mtimeNs: bigint) => Math.max(Number(mtimeNs / NS_PER_MS), 0);
 
 // One look at the file, so its parts can't disagree. The stamp changes when
 // anything touches the file, the change time included.
 const look = async (handle: FileHandle) => {
   const { ctimeNs, ino, mtimeNs, size } = await handle.stat({ bigint: true });
   return {
-    modifiedAt: Math.max(Number(mtimeNs / NS_PER_MS), 0),
+    modifiedAt: modified(mtimeNs),
     size: Number(size),
     stamp: [ino, size, mtimeNs, ctimeNs].join(":"),
   };
@@ -190,6 +191,74 @@ export const inspect = Effect.fn("Source.inspect")(function* inspect(paths: read
   yield* Effect.mapError(checked, ({ reason }) => new CannotSend({ reason }));
   return { ...found, title: deliveryTitle(found.files) };
 });
+
+// Unfinished downloads and what programs and systems keep for themselves.
+const UNFINISHED =
+  /^(?:\.|~\$)|~$|^(?:desktop\.ini|lost\+found|\$recycle\.bin|system volume information)$|\.(?:!qb|!ut|aria2|bc!|crdownload|download|filepart|opdownload|part|partial|temp|tmp)$/iu;
+
+/** Names a send folder never sends: hidden, temporary and partly downloaded files. */
+export const isLeftOut = (name: string) => isSkipped(name) || UNFINISHED.test(name);
+
+const digest = (lines: readonly string[]) =>
+  createHash("sha256").update(lines.toSorted().join("\n")).digest("hex");
+
+/** What tells one version of these files from another. The name they are all under doesn't count. */
+export const stampOf = (
+  files: readonly { readonly modifiedAt: number; readonly path: string; readonly size: number }[],
+) =>
+  digest(
+    files.map(({ modifiedAt, path, size }) =>
+      [path.split("/").slice(1).join("/"), size, modifiedAt].join("\0"),
+    ),
+  );
+
+/** What is in these files, whatever the name they are all under and their dates. */
+export const printOf = (files: readonly NewUploadFile[]) =>
+  digest(
+    files.map(({ fingerprint: { sha256 }, path, size }) =>
+      [path.split("/").slice(1).join("/"), size, sha256].join("\0"),
+    ),
+  );
+
+/** What stays the same when something in a send folder gets another name. Not every disk has it. */
+export const inodeOf = async (folder: string, item: string) => {
+  try {
+    const { ino } = await lstat(join(folder, item), { bigint: true });
+    return ino === 0n ? null : String(ino);
+  } catch {
+    return null;
+  }
+};
+
+/**
+ * One item of a send folder as it is this moment. `pulse` differs whenever
+ * anything in it was touched, and counts what is left out too: a copy often
+ * grows under a temporary name first.
+ */
+export const survey = async (folder: string, item: string) => {
+  const files: { modifiedAt: number; path: string; size: number; source: string }[] = [];
+  const seen: string[] = [];
+  const visit = async (source: string, path: string, name: string) => {
+    const details = await lstat(source, { bigint: true });
+    const { ctimeNs, mtimeNs, size } = details;
+    seen.push([path, size, mtimeNs, ctimeNs].join("\0"));
+    if (isLeftOut(name)) {
+      return;
+    }
+    if (details.isDirectory()) {
+      for (const inside of await readdir(source)) {
+        // One over the cap is enough to refuse, however big the folder is.
+        if (files.length <= maxFiles && !isSkipped(inside)) {
+          await visit(join(source, inside), `${path}/${inside}`, inside);
+        }
+      }
+    } else if (details.isFile()) {
+      files.push({ modifiedAt: modified(mtimeNs), path, size: Number(size), source });
+    }
+  };
+  await visit(join(folder, item), item, item);
+  return { files, pulse: digest(seen), stamp: stampOf(files) };
+};
 
 /** Fixes a file's identity and picks its transfer id. */
 export const identify = ({ path, source }: Found["files"][number]) =>
