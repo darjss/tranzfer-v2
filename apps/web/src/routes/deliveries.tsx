@@ -26,6 +26,8 @@ import { Board } from "../dashboard/Board";
 import { goToCheckout, goToPortal } from "../dashboard/billing";
 import { createDeliveries } from "../dashboard/deliveries";
 import { DeliverySheet } from "../dashboard/DeliverySheet";
+import { People } from "../dashboard/People";
+import { createPeople } from "../dashboard/people";
 import { Requests } from "../dashboard/Requests";
 import { createRequests } from "../dashboard/requests";
 import { SendCard } from "../dashboard/SendCard";
@@ -157,6 +159,7 @@ const DeliveriesPage = () => {
     update,
   } = createDeliveries(runtime);
   const { close: closeRequest, create: createRequest, requests } = createRequests(runtime);
+  const { accept, block, invite, people, remove, unblock } = createPeople(runtime);
   // While a request is open, people may be uploading into it. Their deliveries
   // reach this page only by being read, so read both lists now and then.
   createEffect(
@@ -529,6 +532,14 @@ const DeliveriesPage = () => {
                   sendAgain={() => {
                     filesInput?.click();
                   }}
+                />
+                <People
+                  accept={accept}
+                  block={block}
+                  invite={invite}
+                  people={people}
+                  remove={remove}
+                  unblock={unblock}
                 />
                 <Requests
                   billing={billing()}

@@ -87,11 +87,12 @@ A new delivery that would push active space past the plan's limit is refused bef
 
 ## Email
 
-Tranzfer sends four emails, all from `Tranzfer <hello@tranzfer.app>`, as plain text with a simple HTML copy. Replies go to support@tranzfer.app, except on the last one:
+Tranzfer sends five emails, all from `Tranzfer <hello@tranzfer.app>`, as plain text with a simple HTML copy. Replies go to support@tranzfer.app, except on the last one:
 
 - A welcome when an account is created, with what Free gives and how to send the first file. Better Auth's user-created hook hands it to the request's `waitUntil`, so sign-up never waits on it, and a failed send is logged and dropped.
 - "You're on the list" when a signed-in visitor joins a plan's interest list.
 - "Pro is open" (or Starter, Studio) once per person, queued by `interest:notify` above.
+- An invite to connect, with the inviter's name and address (see [People](#people)). A failed send is logged and dropped, and the inviter isn't told.
 - A sender's own delivery link, from "Email it" on the finished-send card. The subject is "<sender name> sent you <title>", with the name cut to 60 characters and the title to 100, and Reply-To is the sender's account email. The body has the note, file count, size, the expiry in UTC and the link. No tracking pixel, and the sender's text is escaped in the HTML.
 
 ### Emailing a delivery
@@ -105,6 +106,17 @@ Tranzfer sends four emails, all from `Tranzfer <hello@tranzfer.app>`, as plain t
 The API Worker sends through Cloudflare Email Sending's `send_email` binding. `tranzfer.app` is the onboarded sending domain, so any recipient works; the account quota is 1,000 a day. Logs and spans carry Cloudflare's error code, never an address.
 
 Only production emails anyone. Staging and previews email only the addresses in `EMAIL_ALLOWLIST` (comma-separated, a GitHub variable on the staging environment) and log the rest, so test sign-ups and copied lists never reach real people. Local `alchemy dev` binds Alchemy's email simulator, which writes `.eml` files under `.alchemy/local/email` and delivers nothing. `Mail` in `apps/api/src/infrastructure/email.ts` holds the rule.
+
+## People
+
+Two accounts connect when one invites the other by email and the other accepts. Every plan has it. `Connections` in `apps/api/src/connections.ts` holds the rules:
+
+- There is one row per pair of addresses, whoever asked. Only the invited side can accept. Inviting someone who already invited you accepts their invite, so two people who invite each other at once are connected.
+- Addresses compare trimmed and lowercased. An invite attaches to the account whose address matches and is verified by the sign-in provider, when that account first lists its people. An account with an unverified address can't invite.
+- The inviter sees the address they typed and "no answer yet", nothing more, until the invite is accepted. Then each side sees the other's name and address.
+- Either side can remove a connection, which ends it for both, or block. Blocking an open invite changes nothing for the inviter. Blocking a connection looks to the other side like a removal, and an invite they send later looks unanswered.
+- Nobody can find out that they were blocked, or whether an address has an account. No answer, error, list or limit depends on either. A blocked invite isn't emailed and still counts against the caps, because its sender can measure when a cap fills.
+- An invite is emailed once. Repeating it, or withdrawing it and asking again, sends nothing until the two have connected and parted.
 
 ## File requests
 
@@ -135,8 +147,9 @@ Limits stop one person or bot from flooding sign-up, sign-in or the Free plan. T
 | Access code attempts    | user        | all   | 5 a minute            |
 | Interest list sign-ups  | client IP   | all   | 10 a minute           |
 | Delivery email requests | sender      | all   | 10 a minute           |
-| Delivery emails         | sender      | all   | 50 a day              |
-| Delivery emails         | all senders | all   | 800 a day             |
+| Invites                 | sender      | all   | 20 a day              |
+| Deliveries and invites  | sender      | all   | 50 emails a day       |
+| Deliveries and invites  | all senders | all   | 800 emails a day      |
 | Link password attempts  | client IP   | all   | 10 a minute           |
 | Link password attempts  | link        | all   | 5 a minute            |
 | File request calls      | client IP   | all   | 600 a minute          |
@@ -144,7 +157,7 @@ Limits stop one person or bot from flooding sign-up, sign-in or the Free plan. T
 | New file request upload | client IP   | all   | 10 a minute           |
 | Browser telemetry       | client IP   | all   | 120 a minute          |
 
-Sign-in covers every `/api/auth` request, Google's start and callback and the staging login included. An IPv6 client counts by its /64. Cancelled deliveries count toward the delivery cap, so create-and-cancel can't loop. A part is at least 64 MiB, so 20 signing requests a second is faster than a gigabit line needs. Every call an uploader makes through a request link counts, bad tokens included, so tokens can't be guessed quickly; signing through a request spends those limits and never the owner's own signing rate. Paid, comp and code-granted plans have no delivery or signing cap. Code attempts count wrong and right codes alike, so nobody can guess codes quickly. Password attempts count the same way, so a link takes at most 7,200 guesses a day however many networks they come from. Both are counted exactly in D1 (`Attempts` in `apps/api/src/attempts.ts`): the statement that counts the window also records the attempt, so parallel tries can't pass a cap, a refused attempt isn't counted, and a database error refuses the attempt. The sweeper deletes the rows once no window counts them. The other one-minute and ten-second limits use Cloudflare's rate-limit binding. It keeps a separate counter on each Cloudflare machine, and a new connection can land on another one, so a client that opens many connections gets several times the limit (measured on staging: 150 parallel sign-in requests passed a cap of 30, while one keep-alive connection was refused at request 31). These limits stop floods, not guessing, and they let requests through when the binding fails. A delivery email counts per address, failed ones included, and a send needing more room than is left is refused whole. The account-wide 800 a day keeps delivery emails under Cloudflare's 1,000 a day quota and leaves room for the welcome and interest emails. Browser telemetry is the app's own trace upload, about 12 requests a minute from one tab, so 120 leaves room for several tabs behind one network.
+Sign-in covers every `/api/auth` request, Google's start and callback and the staging login included. An IPv6 client counts by its /64. Cancelled deliveries count toward the delivery cap, so create-and-cancel can't loop. A part is at least 64 MiB, so 20 signing requests a second is faster than a gigabit line needs. Every call an uploader makes through a request link counts, bad tokens included, so tokens can't be guessed quickly; signing through a request spends those limits and never the owner's own signing rate. Paid, comp and code-granted plans have no delivery or signing cap. Code attempts count wrong and right codes alike, so nobody can guess codes quickly. Password attempts count the same way, so a link takes at most 7,200 guesses a day however many networks they come from. Both are counted exactly in D1 (`Attempts` in `apps/api/src/attempts.ts`): the statement that counts the window also records the attempt, so parallel tries can't pass a cap, a refused attempt isn't counted, and a database error refuses the attempt. The sweeper deletes the rows once no window counts them. The other one-minute and ten-second limits use Cloudflare's rate-limit binding. It keeps a separate counter on each Cloudflare machine, and a new connection can land on another one, so a client that opens many connections gets several times the limit (measured on staging: 150 parallel sign-in requests passed a cap of 30, while one keep-alive connection was refused at request 31). These limits stop floods, not guessing, and they let requests through when the binding fails. A delivery email counts per address, failed ones included, and a send needing more room than is left is refused whole. Invites are counted in the same table as attempts, by the statement that also checks both email caps. The account-wide 800 a day keeps delivery and invite emails under Cloudflare's 1,000 a day quota and leaves room for the welcome and interest emails. Browser telemetry is the app's own trace upload, about 12 requests a minute from one tab, so 120 leaves room for several tabs behind one network.
 
 ## Cost guardrail
 

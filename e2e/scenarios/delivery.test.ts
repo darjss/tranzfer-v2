@@ -466,6 +466,29 @@ layer(Target.layer)("staging deliveries", (it) => {
     }),
   );
 
+  it.effect("people · an invite shows only the address, and withdrawing takes it back", () =>
+    Effect.gen(function* people() {
+      const { api } = yield* Target;
+      const me = yield* api.GetMe();
+      const self = yield* Effect.flip(api.InviteConnection({ email: me.email.toUpperCase() }));
+      expect(self._tag).toBe("InviteRefused");
+
+      // One fixed address: a stage charges it against the invite cap once.
+      const email = "people-scenario@example.com";
+      const find = Effect.map(api.ListConnections(), (list) =>
+        list.filter((person) => person.email === email),
+      );
+      yield* api.InviteConnection({ email: "People-Scenario@example.com" });
+      const [invited] = yield* find;
+      expect(invited).toMatchObject({ email, name: null, status: "invited" });
+      const { id } = yield* required(invited, "the invite is not listed");
+      const accept = yield* Effect.flip(api.AcceptConnection({ connectionId: id }));
+      expect(accept._tag).toBe("InviteNotFound");
+      yield* api.RemoveConnection({ connectionId: id });
+      expect(yield* find).toEqual([]);
+    }),
+  );
+
   it.effect("cancel · aborts remote multipart and closes signing", () =>
     Effect.gen(function* cancel() {
       const { api } = yield* Target;

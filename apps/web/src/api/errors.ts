@@ -7,6 +7,8 @@ import {
   DeliveryNotShareable,
   DeliveryRefused,
   InvalidUpload,
+  InviteNotFound,
+  InviteRefused,
   LinkExpired,
   LinkLocked,
   LinkNotFound,
@@ -52,6 +54,8 @@ const ApiErrors = Schema.Union([
   DeliveryNotShareable,
   DeliveryRefused,
   InvalidUpload,
+  InviteNotFound,
+  InviteRefused,
   LinkExpired,
   LinkLocked,
   LinkNotFound,
@@ -90,6 +94,7 @@ const tooMany = {
   emailsAccountPerDay: "Tranzfer has reached its email limit for today.",
   emailsPerDay: `You've reached the limit of ${rateLimits.emailsPerDay.limit} emails a day.`,
   interestSignups: "Too many sign-ups from your network.",
+  invitesPerDay: `You've reached the limit of ${rateLimits.invitesPerDay.limit} invites a day.`,
   newAccounts: "Too many new accounts from your network today.",
   passwordAttemptsPerIp: "Too many password attempts from your network.",
   passwordAttemptsPerLink: "Too many password attempts on this delivery.",
@@ -162,6 +167,11 @@ const words = Match.type<ApiError | UploadFailed>().pipe(
       "This delivery isn't ready or its link has ended, so there's nothing to email.",
     DeliveryRefused: (error) => refusal(error.reason),
     InvalidUpload: () => "This file doesn't match what the delivery expects. Send it again.",
+    InviteNotFound: () => "This invite isn't open anymore. They may have withdrawn it.",
+    InviteRefused: (error) =>
+      error.reason === "self"
+        ? "That's your own address. Invite someone else."
+        : `Your own email address isn't verified, so you can't invite people yet. Write to ${supportEmail}.`,
     LinkExpired: () => "This link has expired.",
     LinkLocked: () => "This delivery has a password. Ask the sender for it.",
     LinkNotFound: () => "This link doesn't work. It may have been cancelled.",

@@ -104,6 +104,8 @@ const makeWorld = (options: { locked?: boolean } = {}) => {
     Layer.provide(
       Api.toLayer(
         Api.of({
+          AcceptConnection: () => Effect.die("unused"),
+          BlockConnection: () => Effect.die("unused"),
           CancelDelivery: () => Effect.die("unused"),
           ClearDeliveries: () => Effect.die("unused"),
           CloseFileRequest: () => Effect.die("unused"),
@@ -114,7 +116,9 @@ const makeWorld = (options: { locked?: boolean } = {}) => {
           FinalizeTransfer: () => Effect.die("unused"),
           GetBilling: () => Effect.die("unused"),
           GetMe: () => Effect.die("unused"),
+          InviteConnection: () => Effect.die("unused"),
           JoinInterest: () => Effect.die("unused"),
+          ListConnections: () => Effect.die("unused"),
           ListDeliveries: () => Effect.die("unused"),
           ListDeliveryEmails: () => Effect.die("unused"),
           ListFileRequests: () => Effect.succeed([]),
@@ -128,6 +132,7 @@ const makeWorld = (options: { locked?: boolean } = {}) => {
                 : Effect.succeed(delivery);
             }),
           RedeemCode: () => Effect.die("unused"),
+          RemoveConnection: () => Effect.die("unused"),
           ReportDownload: ({ event, path, unlock }) =>
             Effect.sync(() => {
               reports.push(`${event} ${path}`);
@@ -139,6 +144,7 @@ const makeWorld = (options: { locked?: boolean } = {}) => {
           SignRequestUpload: () => Effect.die("unused"),
           SignUpload: () => Effect.die("unused"),
           StartCheckout: () => Effect.die("unused"),
+          UnblockConnection: () => Effect.die("unused"),
           UnlockLink: ({ password }) =>
             password === "right one"
               ? Effect.succeed({ expiresAt: new Date("2026-10-13T08:00:00Z"), unlock: UNLOCK })
