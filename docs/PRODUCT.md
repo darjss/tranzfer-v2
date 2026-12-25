@@ -149,6 +149,7 @@ A sender can send a new version of a delivery that is still live. They pick all 
 - It goes to everyone version 1 named who is still connected. The inbox shows one version, the newest that is ready. Hiding it hides that version only, so the next one shows up again.
 - "Received version 1" never counts for version 2. The sender sees which version each person has all of.
 - The recipient sees the version number and which files are new, changed and removed since the version before. A file counts as unchanged only when storage's hashes agree, and a renamed file shows as one removed and one new.
+- The desktop app downloads only what it hasn't saved before. A new version gets a folder of its own beside the old one, which stays as it is.
 - Only the current version can be asked for again after it expires.
 - Uploads through a file request have no versions, because the files aren't the owner's to pick again.
 
