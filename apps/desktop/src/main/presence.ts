@@ -61,7 +61,9 @@ export const announceCard = (before: CardStage, now: CardStage, open: () => void
     const safe = Verdict.guards.SafeToFormat(now.result.verdict);
     notify(
       safe ? "Safe to format" : "Don't format the card yet",
-      safe ? "Every copy matches the card." : "Open Tranzfer to see why and what to do.",
+      safe
+        ? "The card is copied to as many drives as you asked for."
+        : "Open Tranzfer to see why and what to do.",
       open,
     );
   }
