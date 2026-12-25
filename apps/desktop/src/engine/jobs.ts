@@ -13,8 +13,11 @@ import * as Stream from "effect/Stream";
 
 import { JobState } from "../shared/transfers";
 import type { EngineStatus, Job, JobAction, Problem } from "../shared/transfers";
+import { Downloads } from "./downloads";
+import { Inbox } from "./inbox";
 import { JobStore } from "./job-store";
 import type { JobRow } from "./job-store";
+import { nameOf } from "./landing";
 import { Live } from "./live";
 import { Session } from "./session";
 import { Uploads } from "./uploads";
@@ -28,9 +31,17 @@ const LISTED_DONE = 10;
 
 // These can solve themselves: the disk comes back, the file is moved back. The
 // row says why it waits, and looking again is cheap.
-const passing: ReadonlySet<Problem> = new Set(["missing", "unreadable"]);
+const passing: ReadonlySet<Problem> = new Set([
+  "diskFull",
+  "folderGone",
+  "missing",
+  "unreadable",
+  "unwritable",
+]);
 
 const make = Effect.gen(function* makeJobs() {
+  const downloads = yield* Downloads;
+  const inbox = yield* Inbox;
   const live = yield* Live;
   const session = yield* Session;
   const store = yield* JobStore;
@@ -40,20 +51,22 @@ const make = Effect.gen(function* makeJobs() {
   // two runs and an action never meets a half-started one.
   const turn = yield* Semaphore.make(1);
 
-  const attempt = (job: JobRow) =>
-    job.state === "cancelling"
+  const attempt = (job: JobRow) => {
+    const { cancel, run } = job.kind === "upload" ? uploads : downloads;
+    return job.state === "cancelling"
       ? Effect.andThen(
-          uploads.cancel(job),
+          cancel(job),
           Effect.sync(() => {
             store.remove(job.key);
           }),
         )
       : Effect.andThen(
-          uploads.run(job),
+          run(job),
           Effect.sync(() => {
             store.setState(job.key, "done");
           }),
         );
+  };
 
   // One job until it is done, cancelled or needs a person. Waiting for the
   // network is not failing, so nothing here counts those attempts.
@@ -180,20 +193,49 @@ const make = Effect.gen(function* makeJobs() {
   };
 
   const summary = (job: JobRow): Job => ({
-    ...store.totals(job.key),
+    ...store.totals(job),
+    folder: job.folder === null ? null : nameOf(job.folder),
     key: job.key,
     kind: job.kind,
-    people: job.people.map(({ name }) => name),
+    people: job.sender === null ? job.people.map(({ name }) => name) : [job.sender],
     state: stateOf(job),
     title: job.title,
   });
 
   // Newest first. Everything unfinished shows; finished ones only lately.
-  const status = Effect.map(session.principal, (principal): EngineStatus => {
+  const status = Effect.gen(function* status() {
+    const principal = yield* session.principal;
     const rows = Option.match(principal, { onNone: () => [], onSome: ({ id }) => store.jobs(id) });
     let done = 0;
     const listed = rows.filter((job) => job.state !== "done" || (done += 1) <= LISTED_DONE);
-    return { jobs: listed.map(summary), signedIn: Option.isSome(principal) };
+    // A delivery that is a job here has its own row already.
+    const taken = new Set(
+      listed.flatMap(({ delivery, kind }) => (kind === "download" ? [delivery] : [])),
+    );
+    const waiting = Option.map(yield* inbox.latest, (deliveries) =>
+      deliveries.flatMap(
+        ({ expiresAt, fileCount, filesSaved, id, senderName, status: at, title, totalBytes }) =>
+          taken.has(id)
+            ? []
+            : [
+                {
+                  bytes: totalBytes,
+                  expiresAt: expiresAt === null ? null : expiresAt.getTime(),
+                  fileCount,
+                  filesSaved,
+                  id,
+                  ready: at === "ready",
+                  sender: senderName,
+                  title,
+                },
+              ],
+      ),
+    );
+    return {
+      inbox: Option.getOrNull(waiting),
+      jobs: listed.map(summary),
+      signedIn: Option.isSome(principal),
+    } satisfies EngineStatus;
   });
 
   /** Runs with a job of whoever is signed in. Anyone else's reads as none. */
@@ -225,10 +267,11 @@ const make = Effect.gen(function* makeJobs() {
               yield* start(key, job.account);
             }
             // A whole object storage changed can't be replaced, only cancelled.
+            // A download that arrived damaged can be fetched again.
           } else if (
             job.state !== "done" &&
             job.state !== "cancelling" &&
-            job.problem !== "corrupt"
+            (job.kind === "download" || job.problem !== "corrupt")
           ) {
             if (action === "retry") {
               store.restartGone(key);
@@ -279,6 +322,8 @@ const make = Effect.gen(function* makeJobs() {
             ),
         }),
       ),
+    /** Where a download landed, for the file manager. */
+    where: (key: number) => withJob(key, downloads.where),
   };
 });
 

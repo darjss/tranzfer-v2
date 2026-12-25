@@ -11,6 +11,8 @@ import * as RpcSerialization from "effect/rpc/RpcSerialization";
 import * as RpcServer from "effect/rpc/RpcServer";
 
 import { EngineRpc, Unreachable } from "../shared/engine-rpc";
+import { Downloads } from "./downloads";
+import { Inbox } from "./inbox";
 import { JobStore } from "./job-store";
 import { Jobs } from "./jobs";
 import { Live } from "./live";
@@ -25,6 +27,8 @@ const [origin = "", dataDir = "", version = ""] = process.argv.slice(2);
 
 const Handlers = EngineRpc.toLayer(
   Effect.gen(function* engineHandlers() {
+    const downloads = yield* Downloads;
+    const inbox = yield* Inbox;
     const jobs = yield* Jobs;
     const local = yield* LocalDatabase;
     const server = yield* Server;
@@ -32,6 +36,11 @@ const Handlers = EngineRpc.toLayer(
     const uploads = yield* Uploads;
     return EngineRpc.of({
       Act: ({ action, key }) => jobs.act(key, action),
+      Attend: ({ active }) => inbox.attend(active),
+      Download: ({ delivery, folder }) =>
+        Effect.flatMap(downloads.start(delivery, folder), (key) =>
+          key === undefined ? Effect.void : jobs.start(key),
+        ),
       Exchange: (input) =>
         Effect.gen(function* exchange() {
           const session = yield* server.exchange(input);
@@ -85,8 +94,9 @@ const Handlers = EngineRpc.toLayer(
         ),
       SignOut: ({ session }) =>
         server.signOut(session).pipe(Effect.andThen(local.forget), Effect.andThen(current.end)),
-      Wake: ({ fresh }) => jobs.wake(fresh),
+      Wake: ({ fresh }) => Effect.andThen(inbox.look, jobs.wake(fresh)),
       Watch: () => jobs.status,
+      Where: ({ key }) => Effect.map(jobs.where(key), (path) => path ?? null),
     });
   }),
 );
@@ -124,7 +134,8 @@ const MainProtocol = Layer.effect(
 const Engine = RpcServer.layer(EngineRpc).pipe(
   Layer.provide([Handlers, MainProtocol]),
   Layer.provide(Jobs.layer),
-  Layer.provide(Uploads.layer),
+  Layer.provide([Downloads.layer, Uploads.layer]),
+  Layer.provide(Inbox.layer),
   Layer.provide([JobStore.layer, Live.layer, Session.layer]),
   Layer.provide([
     LocalDatabase.layer(join(dataDir, "engine.sqlite")),

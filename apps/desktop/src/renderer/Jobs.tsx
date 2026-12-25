@@ -5,7 +5,7 @@ import { Intent } from "../shared/snapshot";
 import { JobState } from "../shared/transfers";
 import type { Job, JobAction } from "../shared/transfers";
 import { Button } from "./Button";
-import { isFinal, stateWords } from "./words";
+import { isFinal, peopleWords, stateWords } from "./words";
 
 const share = (part: number, whole: number) =>
   `${whole === 0 ? 0 : Math.min((part / whole) * 100, 100)}%`;
@@ -51,7 +51,7 @@ const Row = (props: { job: Job; send: (intent: Intent) => void }) => {
     JobState.guards.Stopped(props.job.state) ? props.job.state.problem : undefined;
   const over = () => {
     const stopped = problem();
-    return is("Done") || (stopped !== undefined && isFinal(stopped));
+    return is("Done") || (stopped !== undefined && isFinal(stopped, props.job.kind));
   };
   return (
     <li class={css({ bg: "panel", borderRadius: "2xl", px: "4", py: "3.5", shadow: "paperRow" })}>
@@ -61,9 +61,7 @@ const Row = (props: { job: Job; send: (intent: Intent) => void }) => {
       >
         {props.job.title}
       </h3>
-      <p class={css({ color: "mut", fontSize: "13", truncate: true })}>
-        {props.job.people.length > 0 ? `to ${props.job.people.join(", ")}` : "by link"}
-      </p>
+      <p class={css({ color: "mut", fontSize: "13", truncate: true })}>{peopleWords(props.job)}</p>
       <Show when={!is("Cancelling", "Done")}>
         <Bar job={props.job} />
       </Show>
@@ -86,7 +84,9 @@ const Row = (props: { job: Job; send: (intent: Intent) => void }) => {
         fallback={
           <div class={css({ mt: "3" })}>
             <p class={css({ textStyle: "sm" })}>
-              Cancel this delivery? What is uploaded gets deleted. The files on this computer stay.
+              {props.job.kind === "upload"
+                ? "Cancel this delivery? What is uploaded gets deleted. The files on this computer stay."
+                : "Cancel this download? Unfinished files get deleted. Files that are already saved stay."}
             </p>
             <div class={css({ display: "flex", gap: "2", mt: "2" })}>
               <Button
@@ -96,7 +96,7 @@ const Row = (props: { job: Job; send: (intent: Intent) => void }) => {
                   act("cancel");
                 }}
               >
-                Cancel delivery
+                {props.job.kind === "upload" ? "Cancel delivery" : "Cancel download"}
               </Button>
               <Button
                 look="small"
@@ -144,7 +144,18 @@ const Row = (props: { job: Job; send: (intent: Intent) => void }) => {
               Retry
             </Button>
           </Show>
-          <Show when={is("Done")}>
+          <Show when={props.job.kind === "download" && is("Done", "Finishing")}>
+            <Button
+              aria-label={`Show ${props.job.title} in its folder`}
+              look="small"
+              onClick={() => {
+                props.send(Intent.cases.Reveal.make({ key: props.job.key }));
+              }}
+            >
+              Show in folder
+            </Button>
+          </Show>
+          <Show when={props.job.kind === "upload" && is("Done")}>
             <Button
               aria-label={`Copy the link of ${props.job.title}`}
               look="small"

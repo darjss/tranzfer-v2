@@ -4,6 +4,7 @@ import * as Effect from "effect/Effect";
 import * as Predicate from "effect/Predicate";
 import * as Ref from "effect/Ref";
 import * as Result from "effect/Result";
+import * as Schedule from "effect/Schedule";
 
 import type { Problem } from "../shared/transfers";
 
@@ -30,6 +31,14 @@ export type Trouble = Blocked | SessionEnded | Stalled;
 export const answered = (status: number) =>
   // A fresh signature was used, so a 403 is a refusal and not an expiry.
   new Stalled({ reason: isTransientUploadError(uploadFailed({ status }), 1) ? "busy" : "refused" });
+
+/** One request's own quick retries. After them the job waits and starts over from the rows. */
+export const retryQuickly = <A, R>(request: Effect.Effect<A, Trouble, R>) =>
+  Effect.retry(request, {
+    schedule: Schedule.exponential("1 second"),
+    times: 4,
+    while: (trouble) => Predicate.isTagged(trouble, "Stalled") && trouble.reason !== "refused",
+  });
 
 const worst = (troubles: readonly Trouble[]) =>
   troubles.find(Predicate.isTagged("SessionEnded")) ??

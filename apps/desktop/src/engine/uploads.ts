@@ -17,8 +17,6 @@ import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
-import * as Predicate from "effect/Predicate";
-import * as Schedule from "effect/Schedule";
 import * as Semaphore from "effect/Semaphore";
 
 import { JobState } from "../shared/transfers";
@@ -29,8 +27,7 @@ import { Live } from "./live";
 import { Session } from "./session";
 import { bodyOf, identify, inspect, openSource } from "./source";
 import type { Source } from "./source";
-import { answered, Blocked, eachOf, Stalled } from "./trouble";
-import type { Trouble } from "./trouble";
+import { answered, Blocked, eachOf, retryQuickly, Stalled } from "./trouble";
 import { watched } from "./watched";
 
 // Six streams fill a fast line to R2, as in the browser (docs/BENCHMARKS.md).
@@ -38,14 +35,6 @@ import { watched } from "./watched";
 const STREAMS = 6;
 const FILES_PER_JOB = 6;
 const FINGERPRINTS = 4;
-
-/** One request's own quick retries. After them the job waits and starts over from the rows. */
-const retryQuickly = <A, R>(request: Effect.Effect<A, Trouble, R>) =>
-  Effect.retry(request, {
-    schedule: Schedule.exponential("1 second"),
-    times: 4,
-    while: (trouble) => Predicate.isTagged(trouble, "Stalled") && trouble.reason !== "refused",
-  });
 
 const ended = () => Effect.fail(new Blocked({ file: null, problem: "ended" }));
 

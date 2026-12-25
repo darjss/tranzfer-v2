@@ -1,5 +1,5 @@
-import { BrowserWindow, clipboard, dialog, ipcMain, net, powerMonitor } from "electron";
-import type { ConnectionId, RetentionDays } from "@tranzfer/contracts";
+import { app, BrowserWindow, clipboard, dialog, ipcMain, net, powerMonitor, shell } from "electron";
+import type { ConnectionId, DeliveryId, RetentionDays } from "@tranzfer/contracts";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as FiberHandle from "effect/FiberHandle";
@@ -23,6 +23,16 @@ import { isOurs } from "./window";
 
 const ONLINE_CHECK = "5 seconds";
 
+const ask = (options: Electron.OpenDialogOptions) =>
+  Effect.promise(async () => {
+    const [window] = BrowserWindow.getAllWindows();
+    const { filePaths } =
+      window === undefined
+        ? await dialog.showOpenDialog(options)
+        : await dialog.showOpenDialog(window, options);
+    return filePaths;
+  });
+
 const decodePaths = Schema.decodeUnknownOption(Schema.Array(Schema.String));
 
 /** What the window and the OS ask of the engine's transfers, and what they show. */
@@ -30,9 +40,14 @@ export class Transfers extends Context.Service<
   Transfers,
   {
     readonly act: (key: number, action: JobAction) => Effect.Effect<void>;
+    /** Whether somebody is looking at the window. */
+    readonly attend: (active: boolean) => Effect.Effect<void>;
     readonly choose: (what: "files" | "folders") => Effect.Effect<void>;
     readonly copyLink: (key: number) => Effect.Effect<void>;
+    /** Asks for a folder and saves the delivery into it. */
+    readonly download: (delivery: DeliveryId) => Effect.Effect<void>;
     readonly dropDraft: Effect.Effect<void>;
+    readonly reveal: (key: number) => Effect.Effect<void>;
     readonly send: (
       people: readonly ConnectionId[],
       retentionDays: RetentionDays,
@@ -51,15 +66,16 @@ export class Transfers extends Context.Service<
       const reading = yield* FiberHandle.make();
       const picked = yield* Ref.make<readonly string[]>([]);
 
-      const report = Effect.fnUntraced(function* report({ jobs, signedIn }: EngineStatus) {
-        const now = (yield* view.get).account;
+      const report = Effect.fnUntraced(function* report({ inbox, jobs, signedIn }: EngineStatus) {
+        const { account: now, inbox: known } = yield* view.get;
         if (!signedIn && Account.guards.SignedIn(now)) {
           // A new engine without the session, or the server ended it. Either
           // way the account check hands it over or signs this app out.
           yield* account.recheck;
           return;
         }
-        yield* view.update({ jobs });
+        // A restarted engine hasn't asked yet; what this app knew still holds.
+        yield* view.update({ inbox: inbox ?? (signedIn ? known : null), jobs });
       });
       yield* engine
         .call((client) => Stream.runForEach(client.Watch(), report))
@@ -120,20 +136,15 @@ export class Transfers extends Context.Service<
 
       return Transfers.of({
         act: (key, action) => tell((client) => client.Act({ action, key })),
+        attend: (active) => tell((client) => client.Attend({ active })),
         choose: (what) =>
-          Effect.gen(function* choose() {
-            const options: Electron.OpenDialogOptions = {
+          Effect.flatMap(
+            ask({
               properties: [what === "files" ? "openFile" : "openDirectory", "multiSelections"],
               title: what === "files" ? "Choose files to send" : "Choose folders to send",
-            };
-            const { filePaths } = yield* Effect.promise(async () => {
-              const [window] = BrowserWindow.getAllWindows();
-              return window === undefined
-                ? await dialog.showOpenDialog(options)
-                : await dialog.showOpenDialog(window, options);
-            });
-            yield* pick(filePaths);
-          }),
+            }),
+            pick,
+          ),
         copyLink: (key) =>
           engine
             .call((client) => client.GetLink({ key }))
@@ -147,7 +158,28 @@ export class Transfers extends Context.Service<
               ),
               Effect.ignore({ log: "Debug" }),
             ),
+        download: (delivery) =>
+          Effect.gen(function* download() {
+            const [folder] = yield* ask({
+              buttonLabel: "Save here",
+              defaultPath: app.getPath("downloads"),
+              properties: ["openDirectory", "createDirectory"],
+              title: "Choose where to save it",
+            });
+            if (folder !== undefined) {
+              yield* tell((client) => client.Download({ delivery, folder }));
+            }
+          }),
         dropDraft: Effect.andThen(FiberHandle.clear(reading), view.update({ draft: null })),
+        // Shows the file, never opens it: what it does is up to who sent it.
+        reveal: (key) =>
+          tell((client) =>
+            Effect.map(client.Where({ key }), (path) => {
+              if (path !== null) {
+                shell.showItemInFolder(path);
+              }
+            }),
+          ),
         send: (chosen, retentionDays) =>
           Effect.gen(function* send() {
             const { draft } = yield* view.get;

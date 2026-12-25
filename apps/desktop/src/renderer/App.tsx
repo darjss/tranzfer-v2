@@ -5,6 +5,7 @@ import { css } from "styled-system/css";
 import { Account, Intent } from "../shared/snapshot";
 import type { Notice, Snapshot } from "../shared/snapshot";
 import { Button } from "./Button";
+import { Inbox } from "./Inbox";
 import { Jobs } from "./Jobs";
 import { Mark } from "./Mark";
 import { Send } from "./Send";
@@ -89,6 +90,7 @@ const SignedIn = (props: {
     </Show>
     <Send draft={props.snapshot.draft} dragging={props.dragging} send={props.send} />
     <Jobs jobs={props.snapshot.jobs} send={props.send} />
+    <Inbox inbox={props.snapshot.inbox} send={props.send} />
   </>
 );
 

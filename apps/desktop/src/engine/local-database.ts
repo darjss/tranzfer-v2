@@ -59,6 +59,24 @@ const migrations = [
      PRIMARY KEY (job, file, number),
      FOREIGN KEY (job, file) REFERENCES upload_file (job, id) ON DELETE CASCADE
    ) STRICT, WITHOUT ROWID`,
+  // bytes counts only what was flushed to the disk. temp is the unfinished
+  // file's random name, stored before the file exists, and target each name
+  // tried for the finished one, stored before the try. So a file is only ever
+  // continued or taken for ours on the word of its own row.
+  `ALTER TABLE job ADD COLUMN folder TEXT;
+   ALTER TABLE job ADD COLUMN sender TEXT;
+   CREATE TABLE download_file (
+     job INTEGER NOT NULL REFERENCES job ON DELETE CASCADE,
+     id TEXT NOT NULL,
+     path TEXT NOT NULL,
+     size INTEGER NOT NULL,
+     etag TEXT,
+     bytes INTEGER NOT NULL DEFAULT 0,
+     temp TEXT,
+     target TEXT,
+     state TEXT NOT NULL DEFAULT 'pending' CHECK (state IN ('pending', 'saved', 'reported')),
+     PRIMARY KEY (job, id)
+   ) STRICT, WITHOUT ROWID`,
 ];
 
 const decodePrincipal = Schema.decodeUnknownEffect(Principal);

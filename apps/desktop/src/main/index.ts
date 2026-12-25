@@ -47,12 +47,14 @@ const Intents = Layer.effectDiscard(
       CancelSignIn: () => account.cancelSignIn,
       Choose: ({ what }) => transfers.choose(what),
       CopyLink: ({ key }) => transfers.copyLink(key),
+      Download: ({ delivery }) => transfers.download(delivery),
       DropDraft: () => transfers.dropDraft,
       Quit: () =>
         Effect.sync(() => {
           app.quit();
         }),
       Ready: () => shell.push,
+      Reveal: ({ key }) => transfers.reveal(key),
       Send: ({ people, retentionDays }) => transfers.send(people, retentionDays),
       SetStartAtLogin: ({ enabled }) =>
         Effect.gen(function* changeStartAtLogin() {
@@ -81,6 +83,7 @@ const Main = Intents.pipe(
       account: Account.cases.Checking.make({}),
       draft: null,
       engine: "starting",
+      inbox: null,
       jobs: [],
       server: production ? null : host,
       startAtLogin: null,

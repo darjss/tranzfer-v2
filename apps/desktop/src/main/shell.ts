@@ -11,9 +11,9 @@ import * as Schedule from "effect/Schedule";
 import * as Stream from "effect/Stream";
 
 import { SNAPSHOT } from "../shared/channels";
-import type { Job } from "../shared/transfers";
+import type { Arrival, Job } from "../shared/transfers";
 import { AccountHolder } from "./account";
-import { announce, keepAwake, trayWords } from "./presence";
+import { announce, announceArrivals, keepAwake, trayWords } from "./presence";
 import { startedHidden, startsAtLogin } from "./start-at-login";
 import { Transfers } from "./transfers";
 import { View } from "./view";
@@ -63,6 +63,7 @@ export class Shell extends Context.Service<
       let quitting = false;
       let tray: Tray | undefined;
       let window: BrowserWindow | undefined;
+      let inbox: readonly Arrival[] | null = null;
       let jobs: readonly Job[] = [];
       let words = trayWords(jobs);
 
@@ -134,7 +135,14 @@ export class Shell extends Context.Service<
         created.on("closed", () => {
           window = undefined;
         });
-        created.on("focus", () => run(Effect.andThen(account.recheck, transfers.wake(false))));
+        created.on("focus", () =>
+          run(
+            Effect.all([account.recheck, transfers.attend(true), transfers.wake(false)], {
+              discard: true,
+            }),
+          ),
+        );
+        created.on("blur", () => run(transfers.attend(false)));
         // A crashed page can't recover itself; the next open makes a new one.
         created.webContents.on("render-process-gone", () => {
           created.destroy();
@@ -159,6 +167,10 @@ export class Shell extends Context.Service<
       powerMonitor.on("resume", () => run(account.recheck));
 
       yield* Stream.runForEach(view.changes, (snapshot) => {
+        if (snapshot.inbox !== inbox) {
+          announceArrivals(inbox, snapshot.inbox, () => run(open));
+          ({ inbox } = snapshot);
+        }
         if (snapshot.jobs !== jobs) {
           announce(jobs, snapshot.jobs, () => run(open));
           keepAwake(snapshot.jobs);

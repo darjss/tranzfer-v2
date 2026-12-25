@@ -47,7 +47,12 @@ export class AccountHolder extends Context.Service<
 
         const show = (account: Account) => view.update({ account });
         const showSignedOut = (notice: Notice | null) =>
-          view.update({ account: Account.cases.SignedOut.make({ notice }), draft: null, jobs: [] });
+          view.update({
+            account: Account.cases.SignedOut.make({ notice }),
+            draft: null,
+            inbox: null,
+            jobs: [],
+          });
         const showSignedIn = (principal: Principal, online: boolean) =>
           Effect.flatMap(Ref.get(saved), (inKeychain) =>
             show(

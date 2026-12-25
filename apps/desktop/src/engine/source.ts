@@ -34,6 +34,12 @@ const readFully = async (handle: FileHandle, start: number, end: number) => {
   return bytes.buffer;
 };
 
+/** An open file as upload-core reads one. */
+export const sourceOf = (handle: FileHandle, size: number): FileSource => ({
+  size,
+  slice: (start, end) => ({ arrayBuffer: async () => await readFully(handle, start, end) }),
+});
+
 const NS_PER_MS = 1_000_000n;
 
 // One look at the file, so its parts can't disagree. The stamp changes when
@@ -62,12 +68,8 @@ export const openSource = Effect.fn("Source.open")(
       catch: deviceFailed,
       try: async () => await look(handle),
     });
-    const file: FileSource = {
-      size,
-      slice: (start, end) => ({ arrayBuffer: async () => await readFully(handle, start, end) }),
-    };
     return {
-      file,
+      file: sourceOf(handle, size),
       modifiedAt,
       stamp,
       untouched: async () => (await look(handle)).stamp === stamp,

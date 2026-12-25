@@ -1,7 +1,7 @@
 import { Notification, powerSaveBlocker } from "electron";
 
 import { JobState } from "../shared/transfers";
-import type { Job } from "../shared/transfers";
+import type { Arrival, Job } from "../shared/transfers";
 
 // What the app says and does outside its window.
 
@@ -25,24 +25,50 @@ export const trayWords = (jobs: readonly Job[]) => {
   return "Nothing moving";
 };
 
+const notify = (title: string, body: string, open: () => void) => {
+  if (Notification.isSupported()) {
+    const notification = new Notification({ body, title });
+    notification.on("click", open);
+    notification.show();
+  }
+};
+
+/** Tells the person about deliveries that became ready since the last look. */
+export const announceArrivals = (
+  before: readonly Arrival[] | null,
+  now: readonly Arrival[] | null,
+  open: () => void,
+) => {
+  // What was there when the app first looked is old news.
+  if (before === null || now === null) {
+    return;
+  }
+  const known = new Set(before.flatMap(({ id, ready }) => (ready ? [id] : [])));
+  for (const { filesSaved, id, ready, sender, title } of now) {
+    if (ready && filesSaved === 0 && !known.has(id)) {
+      notify(title, `From ${sender}. It's ready to download.`, open);
+    }
+  }
+};
+
 /** Tells the person about jobs that finished or stopped since the last look. */
 export const announce = (before: readonly Job[], now: readonly Job[], open: () => void) => {
   const last = new Map(before.map((job) => [job.key, job.state]));
-  for (const { key, state, title } of now) {
+  for (const { folder, key, state, title } of now) {
     const was = last.get(key);
     // A job this app start hasn't shown yet is old news.
     if (was === undefined || JobState.isAnyOf([state._tag])(was)) {
       continue;
     }
     const body = JobState.guards.Done(state)
-      ? "Sent. It's ready to download."
+      ? folder === null
+        ? "Sent. It's ready to download."
+        : `Saved in ${folder}.`
       : JobState.guards.Stopped(state)
         ? "This delivery stopped and needs you."
         : undefined;
-    if (body !== undefined && Notification.isSupported()) {
-      const notification = new Notification({ body, title });
-      notification.on("click", open);
-      notification.show();
+    if (body !== undefined) {
+      notify(title, body, open);
     }
   }
 };

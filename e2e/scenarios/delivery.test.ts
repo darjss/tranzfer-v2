@@ -297,6 +297,7 @@ layer(Target.layer)("staging deliveries", (it) => {
           ["Ep31/cam/big.bin", sha256(big)],
           ["Ep31/empty.txt", sha256(Buffer.alloc(0))],
         ]);
+        const etagOf = new Map<string, string | null>();
         yield* Effect.forEach(shared.files, (file) =>
           Effect.promise(async () => {
             const result = await send("GET", file.url);
@@ -304,8 +305,34 @@ layer(Target.layer)("staging deliveries", (it) => {
             expect(sha256(result.body)).toBe(digests.get(file.path));
             const basename = file.path.split("/").at(-1) ?? "";
             expect(result.headers.get("content-disposition") ?? "").toContain(basename);
+            etagOf.set(file.path, result.headers.get("etag"));
           }),
         );
+
+        // The desktop app continues a file with a Range, which must hold only
+        // for the object it started with.
+        const bigUrl = yield* required(
+          shared.files.find(({ path }) => path === "Ep31/cam/big.bin")?.url,
+          "the link is missing the big file",
+        );
+        const from = bigSize - 5;
+        const tail = (ifRange: string) =>
+          Effect.promise(
+            async () =>
+              await send("GET", bigUrl, undefined, undefined, {
+                "if-range": ifRange,
+                range: `bytes=${from}-`,
+              }),
+          );
+        const bigEtag = etagOf.get("Ep31/cam/big.bin") ?? "";
+        const rest = yield* tail(bigEtag);
+        expect(rest.status).toBe(206);
+        expect(rest.headers.get("content-range")).toBe(`bytes ${from}-${bigSize - 1}/${bigSize}`);
+        expect(rest.headers.get("etag")).toBe(bigEtag);
+        expect(rest.body).toHaveLength(5);
+        const other = yield* tail(`"${"0".repeat(32)}"`);
+        expect(other.status).toBe(200);
+        expect(other.body).toHaveLength(bigSize);
 
         const tampered = LinkToken.make(`${token.split(".")[0]}.${"A".repeat(43)}`);
         const badLink = yield* Effect.flip(anon.OpenLink({ token: tampered }));

@@ -1,42 +1,54 @@
-import { ConnectionId, DeliveryRefusal } from "@tranzfer/contracts";
+import { ConnectionId, DeliveryId, DeliveryRefusal } from "@tranzfer/contracts";
 import * as Schema from "effect/Schema";
 
 /**
  * Why a job waits for a person. The renderer owns the words and the next step.
  *
  * - `changed`: the source file isn't the one this upload began with
- * - `corrupt`: storage kept other bytes than were read here
+ * - `corrupt`: the bytes at the other end aren't the ones that left
+ * - `diskFull`: no room for the download
  * - `ended`: cancelled, expired or closed on the server
+ * - `folderGone`: the folder it saves into isn't there, such as on a disk that is out
  * - `gone`: storage no longer has the unfinished upload
  * - `missing`: the source file isn't where it was
+ * - `partGone`: the unfinished download was deleted or cut
  * - `people`: someone it is for is no longer connected
  * - `plan`: more space or a longer link than the plan has
  * - `rate`: too many deliveries for now
  * - `refused`: the server or storage turned it down, more than once
+ * - `tooBig`: the disk can't hold a file of this size
  * - `unknown`: a state this app doesn't understand
  * - `unreadable`: the source file is there but can't be read
+ * - `unsafe`: a name in the delivery that must not reach this disk
+ * - `unwritable`: the folder is there but can't be written to
  */
 export const Problem = Schema.Literals([
   "changed",
   "corrupt",
+  "diskFull",
   "ended",
+  "folderGone",
   "gone",
   "missing",
+  "partGone",
   "people",
   "plan",
   "rate",
   "refused",
+  "tooBig",
   "unknown",
   "unreadable",
+  "unsafe",
+  "unwritable",
 ]);
 export type Problem = typeof Problem.Type;
 
 export const JobState = Schema.TaggedUnion({
   Cancelling: {},
-  /** Proving the local file is still the one whose bytes storage holds. */
+  /** Proving the file here and the one in storage hold the same bytes. */
   Checking: {},
   Done: {},
-  /** Every byte is confirmed; the server hasn't said it is complete. */
+  /** Every byte is where it goes; the server hasn't answered to that yet. */
   Finishing: {},
   /** `inFlight` is on its way and unconfirmed. The speed is 0 until bytes are confirmed. */
   Moving: { bytesPerSecond: Schema.Finite, inFlight: Schema.Finite },
@@ -53,18 +65,37 @@ export const Job = Schema.Struct({
   confirmed: Schema.Finite,
   fileCount: Schema.Int,
   filesDone: Schema.Int,
+  /** The name of the folder a download goes to. */
+  folder: Schema.NullOr(Schema.String),
   /** This computer's own id for the job. */
   key: Schema.Int,
-  kind: Schema.Literals(["upload"]),
-  /** Who it is for. Empty for a link alone. */
+  kind: Schema.Literals(["download", "upload"]),
+  /** Who it is for, or the one it is from. Empty for a link alone. */
   people: Schema.Array(Schema.String),
   state: JobState,
   title: Schema.String,
 });
 export type Job = typeof Job.Type;
 
+/** A delivery somebody sent this account that isn't a job here. */
+export const Arrival = Schema.Struct({
+  bytes: Schema.Finite,
+  expiresAt: Schema.NullOr(Schema.Finite),
+  fileCount: Schema.Int,
+  /** On any of this account's computers. */
+  filesSaved: Schema.Int,
+  id: DeliveryId,
+  /** False while its sender is still uploading. */
+  ready: Schema.Boolean,
+  sender: Schema.String,
+  title: Schema.String,
+});
+export type Arrival = typeof Arrival.Type;
+
 /** What the engine reports, at most twice a second. */
 export const EngineStatus = Schema.Struct({
+  /** Null until this session's first answer. */
+  inbox: Schema.NullOr(Schema.Array(Arrival)),
   jobs: Schema.Array(Job),
   /** False until main hands over a session, and again once the server refused it. */
   signedIn: Schema.Boolean,

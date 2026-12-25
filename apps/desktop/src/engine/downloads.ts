@@ -1,0 +1,416 @@
+import type { FileHandle } from "node:fs/promises";
+import { basename, dirname } from "node:path";
+
+import { checkFiles } from "@tranzfer/contracts";
+import type { DeliveryId, DeliveryRefused, InboxFile } from "@tranzfer/contracts";
+import { deviceFailed, matchesObject } from "@tranzfer/upload-core";
+import * as Context from "effect/Context";
+import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
+import * as Semaphore from "effect/Semaphore";
+
+import { JobState } from "../shared/transfers";
+import { Inbox } from "./inbox";
+import { JobStore } from "./job-store";
+import type { DownloadFile, JobRow } from "./job-store";
+import {
+  checkSpace,
+  dropPart,
+  findFolder,
+  finishLanding,
+  isEmpty,
+  land,
+  landmark,
+  enterFolders,
+  onDisk,
+  openLanded,
+  openPart,
+  writeFully,
+} from "./landing";
+import { Live } from "./live";
+import { Session } from "./session";
+import { sourceOf } from "./source";
+import { answered, Blocked, eachOf, retryQuickly, Stalled } from "./trouble";
+import { watched } from "./watched";
+
+/** Files at once for the whole engine, one connection each, as the web saves a folder. */
+const FILES = 3;
+// How much a crash may cost: everything up to here is on the disk and in the row.
+const CHECKPOINT_BYTES = 64 * 1024 * 1024;
+const CHECKPOINT_MS = 5000;
+
+const ended = () => Effect.fail(new Blocked({ file: null, problem: "ended" }));
+
+const disk = <A>(path: string | null, run: () => Promise<A>) =>
+  Effect.tryPromise({
+    catch: (error) =>
+      error instanceof Blocked ? error : new Blocked({ file: path, problem: "unwritable" }),
+    try: async () => await onDisk(path, run),
+  });
+
+/** Reads the file back from the disk and compares it with storage's ETag. */
+const verify = async (handle: FileHandle, size: number, etag: string) => {
+  const matches = await matchesObject(sourceOf(handle, size), etag);
+  // An ETag of another shape proves nothing, and says so.
+  if (matches === undefined) {
+    return "unknown";
+  }
+  return matches ? "intact" : "corrupt";
+};
+
+const make = Effect.gen(function* makeDownloads() {
+  const inbox = yield* Inbox;
+  const live = yield* Live;
+  const session = yield* Session;
+  const store = yield* JobStore;
+  const streams = yield* Semaphore.make(FILES);
+  // Making folders and picking names happen one at a time in the whole engine.
+  const naming = yield* Semaphore.make(1);
+
+  const moving = (key: number) =>
+    Effect.sync(() => {
+      if (!JobState.guards.Moving(live.state(key))) {
+        live.show(key, JobState.cases.Moving.make({ bytesPerSecond: 0, inFlight: 0 }));
+      }
+    });
+
+  const sign = (file: DownloadFile) =>
+    session
+      .ask((api) => api.SignInboxDownload({ transferId: file.id }))
+      .pipe(
+        Effect.catchTags({
+          DeliveryNotFound: ended,
+          RateLimited: () => Effect.fail(new Stalled({ reason: "busy" })),
+        }),
+      );
+
+  // The sender's list says "downloading" from here. Losing this loses nothing.
+  const tellStarted = (file: DownloadFile) =>
+    file.bytes === 0
+      ? Effect.ignore(
+          session.ask((api) => api.ReportInboxDownload({ event: "started", transferId: file.id })),
+          { log: "Debug" },
+        )
+      : Effect.void;
+
+  /** Appends what is missing. Bytes count once they are flushed and the row says so. */
+  const receive = Effect.fn("Downloads.receive")(function* receive(
+    file: DownloadFile,
+    handle: FileHandle,
+    folder: string,
+  ) {
+    const [signed] = yield* Effect.all([sign(file), tellStarted(file)], {
+      concurrency: "unbounded",
+    });
+    yield* moving(file.job);
+    const from = file.etag === null ? 0 : file.bytes;
+    let at = from;
+    let safe = from;
+    let safeAt = Date.now();
+    const settle = async () => {
+      const upTo = at;
+      await handle.datasync();
+      store.setBytes(file, upTo);
+      live.inFlight(file.job, safe - upTo);
+      live.confirmed(file.job, upTo - safe);
+      safe = upTo;
+      safeAt = Date.now();
+    };
+    return yield* watched(async (signal, beat) => {
+      // Bytes as stored: a compressed body would not match its ranges.
+      const headers = new Headers({ "accept-encoding": "identity" });
+      if (from > 0 && file.etag !== null) {
+        headers.set("if-range", `"${file.etag}"`);
+        headers.set("range", `bytes=${from}-`);
+      }
+      const response = await fetch(signed.url, { headers, signal });
+      beat();
+      const etag = response.headers.get("etag")?.replaceAll('"', "") ?? "";
+      const expected =
+        response.status === 206
+          ? response.headers.get("content-range") ===
+              `bytes ${from}-${file.size - 1}/${file.size}` && etag === file.etag
+          : response.headers.get("content-length") === String(file.size);
+      const served = response.status === 200 || response.status === 206;
+      if (!served || !expected) {
+        await response.body?.cancel();
+        throw served ? new Stalled({ reason: "refused" }) : answered(response.status);
+      }
+      await onDisk(file.path, async () => {
+        if (response.status === 200) {
+          // The whole object, because this is the first request or because
+          // storage no longer has the one these bytes came from.
+          store.beginBytes(file, etag);
+          await handle.truncate(0);
+          at = 0;
+          safe = 0;
+        }
+      });
+      const reader = response.body?.getReader();
+      for (;;) {
+        const chunk = await reader?.read();
+        if (chunk === undefined || chunk.done) {
+          break;
+        }
+        beat();
+        const { value } = chunk;
+        if (at + value.byteLength > file.size) {
+          throw new Stalled({ reason: "refused" });
+        }
+        await onDisk(file.path, async () => {
+          await writeFully(handle, value, at);
+          // Whoever paused this counts from what was written before.
+          signal.throwIfAborted();
+          at += value.byteLength;
+          live.inFlight(file.job, value.byteLength);
+          if (at - safe >= CHECKPOINT_BYTES || Date.now() - safeAt >= CHECKPOINT_MS) {
+            await settle();
+            await checkSpace(folder, file.size - at, file.path);
+          }
+        });
+      }
+      if (at !== file.size) {
+        throw new Stalled({ reason: "offline" });
+      }
+    }).pipe(
+      // Keeps what arrived, on a failure and on a pause alike.
+      Effect.ensuring(
+        Effect.ignore(
+          Effect.tryPromise({
+            catch: deviceFailed,
+            try: async () => {
+              try {
+                await settle();
+              } finally {
+                live.inFlight(file.job, safe - at);
+              }
+            },
+          }),
+          { log: true },
+        ),
+      ),
+    );
+  });
+
+  const current = (file: DownloadFile) =>
+    store.downloads(file.job).find(({ id }) => id === file.id) ?? file;
+
+  /** The unfinished file beside its future name. The row has its random name before it exists. */
+  const reserve = Effect.fn("Downloads.reserve")(function* reserve(
+    root: string,
+    file: DownloadFile,
+  ) {
+    if (file.temp !== null) {
+      return file.temp;
+    }
+    const folder = yield* naming.withPermit(
+      disk(file.path, async () => await enterFolders(root, file.path)),
+    );
+    return store.reserve(file, folder);
+  });
+
+  const lost = (file: DownloadFile) =>
+    Effect.suspend(() => {
+      store.restartDownload(file);
+      return Effect.fail(new Blocked({ file: file.path, problem: "partGone" }));
+    });
+
+  /** A run died while this file was getting its name: finds out whether it did. */
+  const recover = Effect.fn("Downloads.recover")(function* recover(file: DownloadFile) {
+    const { etag, target, temp } = file;
+    if (etag === null || target === null || temp === null) {
+      return false;
+    }
+    if (yield* disk(file.path, async () => await finishLanding(temp, target))) {
+      return true;
+    }
+    // The old name is gone and something has the new one. It is ours only if
+    // it holds the delivery's bytes.
+    return yield* disk(file.path, async () => {
+      const unfinished = await openLanded(temp);
+      if (unfinished !== undefined) {
+        await unfinished.close();
+        return false;
+      }
+      const landed = await openLanded(target);
+      try {
+        return (
+          landed !== undefined &&
+          (await landed.stat()).size === file.size &&
+          (await verify(landed, file.size, etag)) === "intact"
+        );
+      } finally {
+        await landed?.close();
+      }
+    });
+  });
+
+  /** Brings one file from wherever its row stands to its final name. */
+  const saveFile = (root: string) =>
+    Effect.fn("Downloads.file")(
+      function* saveFile(stale: DownloadFile) {
+        const file = current(stale);
+        if (yield* recover(file)) {
+          store.setSaved(file);
+          return;
+        }
+        const temp = yield* reserve(root, file);
+        const folder = dirname(temp);
+        yield* Effect.scoped(
+          Effect.gen(function* fill() {
+            const handle = yield* Effect.acquireRelease(
+              disk(file.path, async () => await openPart(temp, file.bytes)),
+              (held) =>
+                Effect.ignore(
+                  Effect.tryPromise({ catch: deviceFailed, try: async () => await held?.close() }),
+                  { log: true },
+                ),
+            );
+            if (handle === undefined) {
+              if (file.bytes === 0) {
+                // Its folder went away before a byte was in it. Start with a new one.
+                store.restartDownload(file);
+                return yield* new Stalled({ reason: "busy" });
+              }
+              return yield* lost(file);
+            }
+            if (file.etag === null || file.bytes < file.size) {
+              yield* disk(file.path, async () => {
+                await checkSpace(folder, file.size - file.bytes, file.path);
+              });
+              yield* receive(file, handle, folder);
+            }
+            live.show(file.job, JobState.cases.Checking.make({}));
+            const result = yield* disk(file.path, async () => {
+              await handle.sync();
+              return await verify(handle, file.size, current(file).etag ?? "");
+            });
+            if (result !== "intact") {
+              yield* disk(file.path, async () => {
+                await dropPart(temp);
+              });
+              store.restartDownload(file);
+              return yield* new Blocked({ file: file.path, problem: result });
+            }
+          }),
+        );
+        // A pause waits for this: the disk can't be stopped between its two names.
+        yield* naming
+          .withPermit(
+            disk(file.path, async () => {
+              await land(temp, basename(file.path), (target) => {
+                store.setTarget(file, target);
+              });
+              store.setSaved(file);
+            }),
+          )
+          .pipe(Effect.uninterruptible);
+        yield* moving(file.job);
+      },
+      streams.withPermits(1),
+      retryQuickly,
+    );
+
+  /** Tells the sender's side a file is safe here. Asked again after a restart until it is answered. */
+  const report = (file: DownloadFile) =>
+    session
+      .ask((api) => api.ReportInboxDownload({ event: "saved", transferId: file.id }))
+      .pipe(
+        // Cancelled or disconnected since. The file is here all the same.
+        Effect.catchTag("DeliveryNotFound", () => Effect.void),
+        Effect.tap(() =>
+          Effect.sync(() => {
+            store.setReported(file);
+          }),
+        ),
+        retryQuickly,
+      );
+
+  const listFiles = Effect.fn("Downloads.list")(function* listFiles(job: JobRow) {
+    const files: readonly InboxFile[] = yield* session
+      .ask((api) => api.ListInboxFiles({ deliveryId: job.delivery }))
+      .pipe(Effect.catchTag("DeliveryNotFound", ended));
+    // The server checked these too, but it is this disk they land on.
+    const checked: Effect.Effect<void, DeliveryRefused> = checkFiles(files);
+    yield* Effect.mapError(checked, () => new Blocked({ file: null, problem: "unsafe" }));
+    store.addDownloads(job.key, files);
+  });
+
+  return {
+    /** Deletes what is unfinished. Files that were saved stay. */
+    cancel: (job: JobRow) =>
+      Effect.forEach(
+        store.downloads(job.key).filter(({ state }) => state === "pending"),
+        ({ temp }) =>
+          // A disk that is out keeps its unfinished file.
+          temp === null
+            ? Effect.void
+            : Effect.ignore(
+                disk(null, async () => {
+                  await dropPart(temp);
+                }),
+                { log: true },
+              ),
+        { discard: true },
+      ),
+
+    /** Brings a job from wherever its rows stand to a saved and reported delivery. */
+    run: Effect.fn("Downloads.run")(function* run(job: JobRow) {
+      const { folder } = job;
+      if (folder === null) {
+        return yield* new Blocked({ file: null, problem: "unknown" });
+      }
+      if (store.downloads(job.key).length === 0) {
+        yield* listFiles(job);
+      }
+      const pending = store.downloads(job.key).filter(({ state }) => state === "pending");
+      if (pending.length > 0) {
+        const root = yield* disk(null, async () => {
+          const found = await findFolder(folder);
+          if (pending.some(({ bytes }) => bytes > 0) && (await isEmpty(found))) {
+            throw new Blocked({ file: null, problem: "folderGone" });
+          }
+          await checkSpace(
+            found,
+            pending.reduce((total, { bytes, size }) => total + size - bytes, 0),
+            null,
+          );
+          return found;
+        });
+        yield* eachOf(pending, FILES, saveFile(root));
+      }
+      live.show(job.key, JobState.cases.Finishing.make({}));
+      yield* eachOf(
+        store.downloads(job.key).filter(({ state }) => state === "saved"),
+        FILES,
+        report,
+      );
+    }),
+
+    /** Stores a new job for a delivery in the inbox. Undefined when there is none to start. */
+    start: Effect.fn("Downloads.start")(function* start(id: DeliveryId, folder: string) {
+      const principal = yield* session.principal;
+      const delivery = yield* inbox.find(id);
+      return Option.isNone(principal) || delivery === undefined
+        ? undefined
+        : store.addDownload(principal.value.id, delivery, folder);
+    }),
+
+    /** A saved file, or the delivery's own folder around it. Null when neither is there now. */
+    where: (job: JobRow) =>
+      disk(null, async () => {
+        const target = store.downloads(job.key).find(({ state }) => state !== "pending")?.target;
+        return job.folder === null || target === undefined || target === null
+          ? null
+          : landmark(await findFolder(job.folder), target);
+      }).pipe(Effect.orElseSucceed(() => null)),
+  };
+});
+
+/** Moves files from storage to this computer. Jobs decides when it runs. */
+export class Downloads extends Context.Service<Downloads, Effect.Success<typeof make>>()(
+  "tranzfer/desktop/Downloads",
+) {
+  static readonly layer = Layer.effect(Downloads, make);
+}

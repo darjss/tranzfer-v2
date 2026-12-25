@@ -1,4 +1,10 @@
-import { DesktopExchange, Principal, RetentionDays, Unauthorized } from "@tranzfer/contracts";
+import {
+  DeliveryId,
+  DesktopExchange,
+  Principal,
+  RetentionDays,
+  Unauthorized,
+} from "@tranzfer/contracts";
 import * as Schema from "effect/Schema";
 import * as Rpc from "effect/rpc/Rpc";
 import * as RpcGroup from "effect/rpc/RpcGroup";
@@ -57,13 +63,24 @@ export class EngineRpc extends RpcGroup.make(
       retentionDays: RetentionDays,
     }),
   }),
+  // Stores a download of a delivery in the inbox and starts it.
+  Rpc.make("Download", {
+    payload: Schema.Struct({ delivery: DeliveryId, folder: Schema.String }),
+  }),
+  // What the file manager should point at. Null when nothing of it is there.
+  Rpc.make("Where", {
+    payload: Schema.Struct({ key: Schema.Int }),
+    success: Schema.NullOr(Schema.String),
+  }),
   Rpc.make("Act", { payload: Schema.Struct({ action: JobAction, key: Schema.Int }) }),
   // The link of an upload, once the server made it.
   Rpc.make("GetLink", {
     payload: Schema.Struct({ key: Schema.Int }),
     success: Schema.NullOr(Schema.String),
   }),
-  // Looks again at once. `fresh` after a sleep or a network change, when the
+  // Whether somebody is looking at the window, which polls the inbox more often.
+  Rpc.make("Attend", { payload: Schema.Struct({ active: Schema.Boolean }) }),
+  // Looks again at once, at the jobs and the inbox. `fresh` after a sleep or a network change, when the
   // connections that are open may be dead.
   Rpc.make("Wake", { payload: Schema.Struct({ fresh: Schema.Boolean }) }),
 ) {}

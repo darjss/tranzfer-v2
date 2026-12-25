@@ -462,13 +462,21 @@ The browser uploader is done when:
 - every row of the failure taxonomy has a working response and honest copy
 - nothing in "reject on sight" exists in the code
 
-## Desktop, later
+## Desktop
 
-When desktop work starts, a separate background process owns file access, transport and SQLite recovery metadata. The renderer shows a snapshot. A renderer crashing never affects upload correctness. After any restart, the process reconciles with R2 exactly like the browser does.
+The engine process (`apps/desktop/src/engine`) owns file access, transport and the recovery rows in its SQLite file. Main holds the session and the paths a person picked. The window gets a snapshot of sums at most twice a second, so its crash touches no transfer. After any restart the engine reconciles with R2 the way the browser does.
 
-Before claiming desktop recovery, verify tray and background operation, process restart, reboot, sleep and wake, network changes, an external drive disappearing, source file changes, an interrupted update, and bounded CPU, memory and disk use.
+- A job is one delivery for one account. Its rows are written before the request they describe: ids before CreateDelivery, `completing` before Put and Complete, a file's random `.part` name before the file, each target name before the try to take it.
+- A job runs from its rows, so a crash, a sleep, a lost connection and a restart all continue the same way. Being offline is not a failed attempt. Five refusals in a row, each with a fresh signature, stop the job with words.
+- Jobs run only while their own account is signed in. When a session ends they stop where they are. Another account neither sees nor continues them.
+- Uploads: before a resume the source file must have its size, date and fingerprint, and every part R2 lists must hash to its ETag. The last chunk of a request leaves only if nothing touched the file since it was opened. A whole PUT whose ETag isn't the MD5 of what was read is never finalized.
+- A missing source, a missing folder, a full disk and a folder without permission are looked at again every 30 seconds. Everything else that stops a job waits for a person.
+- Downloads: bytes count once they are flushed to the disk and recorded, every 64 MiB or 5 seconds, and a resume starts there with `Range` and `If-Range`. A finished file is read back and compared with its ETag, which is the MD5 of a single PUT or the MD5 of the part MD5s with `-N`. R2 answers this way; the e2e suite asserts it. A mismatch deletes the file. An ETag of another shape stops the job, because nothing was proven.
+- A file gets its name only after that check, by a hard link that can't replace anything, and then the folder is flushed. A disk without hard links gets an empty file under the name first and a rename over it. `saved` is reported only after this, and again after a restart until the server answers.
+- Names in a delivery are hostile. `checkFiles` runs again on arrival, links are never followed, and a name that is taken gets ` (2)`. Names are compared without case and in NFC, since the folder may end up on macOS or Windows. Only a file named in the job's own row is ever continued.
+- A download leaves 100 MB free on the disk. An empty folder where an unfinished file should be is read as the mount point of a disk that is out, and nothing is written there.
 
-For receiving, add disk-space checks, destination rules, resume and integrity verification before any automatic remote cleanup. These wait until desktop work begins. They do not block web delivery.
+Not proven yet: a reboot, a real sleep and wake, a disk pulled during a write, macOS and Windows file systems, and an interrupted app update. Verify them before claiming them.
 
 ## The two ways to fail
 

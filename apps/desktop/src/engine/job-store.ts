@@ -1,7 +1,9 @@
+import { randomUUID } from "node:crypto";
+import { join } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 
 import { DeliveryId, partSize, RetentionDays, TransferId, UserId } from "@tranzfer/contracts";
-import type { Delivery } from "@tranzfer/contracts";
+import type { Delivery, InboxDelivery, InboxFile } from "@tranzfer/contracts";
 import type { ListedPart } from "@tranzfer/upload-core";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
@@ -17,13 +19,17 @@ const encodeRecipients = Schema.encodeSync(Recipients);
 const JobRow = Schema.Struct({
   account: UserId,
   delivery: DeliveryId,
+  /** Where a download goes. */
+  folder: Schema.NullOr(Schema.String),
   key: Schema.Int,
-  kind: Schema.Literals(["upload"]),
+  kind: Schema.Literals(["download", "upload"]),
   link: Schema.NullOr(Schema.String),
   people: Recipients,
   problem: Schema.NullOr(Problem),
   problem_file: Schema.NullOr(Schema.String),
   retention_days: Schema.NullOr(RetentionDays),
+  /** Who a download is from. */
+  sender: Schema.NullOr(Schema.String),
   state: Schema.Literals(["active", "cancelling", "done", "paused", "stopped"]),
   title: Schema.String,
 });
@@ -43,6 +49,19 @@ const UploadFile = Schema.Struct({
   upload_id: Schema.NullOr(Schema.String),
 });
 export type UploadFile = typeof UploadFile.Type;
+
+const DownloadFile = Schema.Struct({
+  bytes: Schema.Int,
+  etag: Schema.NullOr(Schema.String),
+  id: TransferId,
+  job: Schema.Int,
+  path: Schema.String,
+  size: Schema.Int,
+  state: Schema.Literals(["pending", "saved", "reported"]),
+  target: Schema.NullOr(Schema.String),
+  temp: Schema.NullOr(Schema.String),
+});
+export type DownloadFile = typeof DownloadFile.Type;
 
 /** A picked file as it was when its fingerprint was taken. */
 export interface NewUploadFile {
@@ -103,6 +122,35 @@ const make = (db: DatabaseSync) => {
     `INSERT INTO job (account, kind, delivery, title, people, retention_days, state)
      VALUES (?, 'upload', ?, ?, ?, ?, 'active') RETURNING key`,
   );
+  const insertDownload = all(
+    Key,
+    `INSERT INTO job (account, kind, delivery, title, people, sender, folder, state)
+     VALUES (?, 'download', ?, ?, '[]', ?, ?, 'active')
+     ON CONFLICT DO NOTHING RETURNING key`,
+  );
+  const forgetDone = run(
+    "DELETE FROM job WHERE account = ? AND kind = 'download' AND delivery = ? AND state = 'done'",
+  );
+  const insertDownloadFile = run(
+    "INSERT INTO download_file (job, id, path, size) VALUES (?, ?, ?, ?)",
+  );
+  const beginBytes = run("UPDATE download_file SET bytes = 0, etag = ? WHERE job = ? AND id = ?");
+  const setBytes = run("UPDATE download_file SET bytes = ? WHERE job = ? AND id = ?");
+  const setTemp = run("UPDATE download_file SET temp = ? WHERE job = ? AND id = ?");
+  const setTarget = run("UPDATE download_file SET target = ? WHERE job = ? AND id = ?");
+  const setSaved = run("UPDATE download_file SET state = 'saved' WHERE job = ? AND id = ?");
+  const setReported = run("UPDATE download_file SET state = 'reported' WHERE job = ? AND id = ?");
+  const restartDownload = run(
+    "UPDATE download_file SET bytes = 0, etag = NULL, temp = NULL, target = NULL WHERE job = ? AND id = ?",
+  );
+  const downloadTotals = all(
+    Totals,
+    `SELECT count(*) AS fileCount,
+       coalesce(sum(size), 0) AS bytes,
+       coalesce(sum(state <> 'pending'), 0) AS filesDone,
+       coalesce(sum(CASE state WHEN 'pending' THEN bytes ELSE size END), 0) AS confirmed
+     FROM download_file WHERE job = ?`,
+  );
   const insertUpload = run(
     `INSERT INTO upload_file (job, id, path, source, size, modified_at, fingerprint, fingerprint_version, part_size)
      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
@@ -130,6 +178,19 @@ const make = (db: DatabaseSync) => {
   );
 
   return {
+    /** Undefined when this delivery is already on its way here. A finished one starts anew. */
+    addDownload: (account: UserId, { id, senderName, title }: InboxDelivery, folder: string) =>
+      atomically(() => {
+        forgetDone(account, id);
+        return insertDownload(account, id, title, senderName, folder)[0]?.key;
+      }),
+    addDownloads: (job: number, files: readonly InboxFile[]) => {
+      atomically(() => {
+        for (const { id, path, size } of files) {
+          insertDownloadFile(job, id, path, size);
+        }
+      });
+    },
     addPart: ({ id, job }: UploadFile, { etag, partNumber, size }: ListedPart) => {
       addPart(job, id, partNumber, size, etag);
     },
@@ -161,6 +222,10 @@ const make = (db: DatabaseSync) => {
         }
         return job.key;
       }),
+    /** Storage serves the whole object, so what was here of another one doesn't count. */
+    beginBytes: ({ id, job }: DownloadFile, etag: string) => {
+      beginBytes(etag, job, id);
+    },
     /** Records what CreateDelivery answered. Its transfers keep the ids we chose. */
     created: (job: JobRow, delivery: Delivery) => {
       atomically(() => {
@@ -170,6 +235,7 @@ const make = (db: DatabaseSync) => {
         }
       });
     },
+    downloads: all(DownloadFile, "SELECT * FROM download_file WHERE job = ? ORDER BY path"),
     job: (key: number, account: UserId): JobRow | undefined => jobAt(key, account)[0],
     jobs: (account: UserId) => jobsOf(account),
     parts: all(
@@ -189,10 +255,23 @@ const make = (db: DatabaseSync) => {
         }
       });
     },
+    /** Names the unfinished file. Random, so no sender can have a file waiting under it. */
+    reserve: ({ id, job }: DownloadFile, folder: string) => {
+      const temp = join(folder, `.tranzfer-${randomUUID()}.part`);
+      setTemp(temp, job, id);
+      return temp;
+    },
+    /** What was here of this file is gone or wrong. The next run starts it over. */
+    restartDownload: ({ id, job }: DownloadFile) => {
+      restartDownload(job, id);
+    },
     /** Lets files storage lost begin again. Only a person asks for this. */
     restartGone: run(
       "UPDATE upload_file SET state = 'uploading', upload_id = NULL WHERE job = ? AND state = 'gone'",
     ),
+    setBytes: ({ id, job }: DownloadFile, bytes: number) => {
+      setBytes(bytes, job, id);
+    },
     setFileState: ({ id, job }: UploadFile, state: UploadFile["state"]) => {
       atomically(() => {
         setFileState(state, job, id);
@@ -202,8 +281,17 @@ const make = (db: DatabaseSync) => {
         }
       });
     },
+    setReported: ({ id, job }: DownloadFile) => {
+      setReported(job, id);
+    },
+    setSaved: ({ id, job }: DownloadFile) => {
+      setSaved(job, id);
+    },
     setState: (key: number, state: Exclude<JobRow["state"], "stopped">) => {
       setState(state, null, null, key);
+    },
+    setTarget: ({ id, job }: DownloadFile, target: string) => {
+      setTarget(target, job, id);
     },
     setUploadId: ({ id, job }: UploadFile, uploadId: string) => {
       setUploadId(uploadId, job, id);
@@ -211,8 +299,13 @@ const make = (db: DatabaseSync) => {
     stop: (key: number, problem: Problem, file: string | null) => {
       setState("stopped", problem, file, key);
     },
-    totals: (key: number) =>
-      totals(key)[0] ?? { bytes: 0, confirmed: 0, fileCount: 0, filesDone: 0 },
+    totals: ({ key, kind }: JobRow) =>
+      (kind === "upload" ? totals : downloadTotals)(key)[0] ?? {
+        bytes: 0,
+        confirmed: 0,
+        fileCount: 0,
+        filesDone: 0,
+      },
     uploads: all(UploadFile, "SELECT * FROM upload_file WHERE job = ? ORDER BY path"),
   };
 };
