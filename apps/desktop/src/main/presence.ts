@@ -1,5 +1,6 @@
 import { Notification, powerSaveBlocker } from "electron";
 
+import { CardStage, Verdict } from "../shared/cards";
 import { momentWords, spanWords } from "../shared/times";
 import { JobState } from "../shared/transfers";
 import type { Arrival, Job } from "../shared/transfers";
@@ -8,8 +9,11 @@ import type { Arrival, Job } from "../shared/transfers";
 
 const isWorking = JobState.isAnyOf(["Checking", "Finishing", "Moving"]);
 
-/** One line for the tray: how much of everything unfinished is confirmed. */
-export const trayWords = (jobs: readonly Job[]) => {
+/** One line for the tray: a card first, then how much of everything unfinished is confirmed. */
+export const trayWords = (jobs: readonly Job[], card: CardStage) => {
+  if (CardStage.guards.Copying(card)) {
+    return "Copying a card";
+  }
   const moving = jobs.filter(({ state }) => isWorking(state));
   if (moving.length > 0) {
     const bytes = moving.reduce((total, job) => total + job.bytes, 0);
@@ -49,6 +53,20 @@ export const announceArrivals = (
     if (ready && filesSaved === 0 && !known.has(id)) {
       notify(title, `From ${sender}. It's ready to download.`, open);
     }
+  }
+};
+
+/** Tells the person what came out of a card copy, once. */
+export const announceCard = (before: CardStage, now: CardStage, open: () => void) => {
+  if (CardStage.guards.Finished(now) && !CardStage.guards.Finished(before)) {
+    const safe = Verdict.guards.SafeToFormat(now.result.verdict);
+    notify(
+      safe ? "Safe to format" : "Don't format the card yet",
+      safe
+        ? "The card is copied to as many drives as you asked for."
+        : "Open Tranzfer to see why and what to do.",
+      open,
+    );
   }
 };
 
@@ -102,10 +120,10 @@ let blocker: number | undefined;
  * and no longer. Overnight it also stays awake while a job waits for the
  * connection: a computer that sleeps then never notices it is back.
  */
-export const keepAwake = (jobs: readonly Job[], overnight: boolean) => {
-  const working = jobs.some(
-    ({ state }) => isWorking(state) || (overnight && !JobState.guards.Done(state)),
-  );
+export const keepAwake = (jobs: readonly Job[], card: CardStage, overnight: boolean) => {
+  const working =
+    CardStage.guards.Copying(card) ||
+    jobs.some(({ state }) => isWorking(state) || (overnight && !JobState.guards.Done(state)));
   if (working && blocker === undefined) {
     blocker = powerSaveBlocker.start("prevent-app-suspension");
   } else if (!working && blocker !== undefined) {

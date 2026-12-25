@@ -29,6 +29,11 @@ type Client = RpcClient.FromGroup<typeof EngineRpc, RpcClientError>;
 
 const FIRST_RESTART_MS = 500;
 const LONGEST_RESTART_MS = 30_000;
+/**
+ * Node waits for every disk on four threads. A card going to slow drives holds
+ * one for each, and with all four taken the transfers stood still.
+ */
+const DISK_THREADS = "16";
 /** An engine that lived this long starts the backoff over. */
 const STABLE = Duration.minutes(1);
 
@@ -84,7 +89,10 @@ export class Engine extends Context.Service<
                 utilityProcess.fork(
                   join(import.meta.dirname, "../engine/index.mjs"),
                   [origin, app.getPath("userData"), app.getVersion()],
-                  { serviceName: "Tranzfer engine" },
+                  {
+                    env: { ...process.env, UV_THREADPOOL_SIZE: DISK_THREADS },
+                    serviceName: "Tranzfer engine",
+                  },
                 ),
               ),
               (forked) =>

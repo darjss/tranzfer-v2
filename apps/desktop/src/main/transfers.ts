@@ -24,7 +24,8 @@ import { isOurs } from "./window";
 
 const ONLINE_CHECK = "5 seconds";
 
-const ask = (options: Electron.OpenDialogOptions) =>
+/** The OS's own dialog for files or folders. Empty when somebody closed it. */
+export const askPaths = (options: Electron.OpenDialogOptions) =>
   Effect.promise(async () => {
     const [window] = BrowserWindow.getAllWindows();
     const { filePaths } =
@@ -153,7 +154,7 @@ export class Transfers extends Context.Service<
         attend: (active) => tell((client) => client.Attend({ active })),
         choose: (what) =>
           Effect.flatMap(
-            ask({
+            askPaths({
               properties: [what === "files" ? "openFile" : "openDirectory", "multiSelections"],
               title: what === "files" ? "Choose files to send" : "Choose folders to send",
             }),
@@ -174,7 +175,7 @@ export class Transfers extends Context.Service<
             ),
         download: (delivery) =>
           Effect.gen(function* download() {
-            const [folder] = yield* ask({
+            const [folder] = yield* askPaths({
               buttonLabel: "Save here",
               defaultPath: app.getPath("downloads"),
               properties: ["openDirectory", "createDirectory"],

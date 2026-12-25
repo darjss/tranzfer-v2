@@ -1,6 +1,7 @@
 import { ConnectionId, DeliveryId, RetentionDays } from "@tranzfer/contracts";
 import * as Schema from "effect/Schema";
 
+import { CardDesk, DriveCount } from "./cards";
 import { Limits, Pace } from "./pace";
 import { Arrival, Draft, Job, JobAction } from "./transfers";
 
@@ -39,6 +40,7 @@ export type Account = typeof Account.Type;
 /** Everything the window shows. Main sends a whole one on every change. */
 export const Snapshot = Schema.Struct({
   account: Account,
+  cards: CardDesk,
   /** Picked and not sent yet. */
   draft: Schema.NullOr(Draft),
   engine: Schema.Literals(["starting", "running", "restarting"]),
@@ -60,16 +62,25 @@ export type Snapshot = typeof Snapshot.Type;
 /** Everything the window can ask for. */
 export const Intent = Schema.TaggedUnion({
   Act: { action: JobAction, key: Schema.Int },
+  /** Asks for a folder to copy the card into, or several. */
+  AddDestination: {},
   CancelSignIn: {},
   /** Linux and Windows can't pick files and folders in one dialog. */
   Choose: { what: Schema.Literals(["files", "folders"]) },
+  /** Asks for the card. */
+  ChooseCard: {},
+  /** Copies the card into every folder that was picked. */
+  CopyCard: { drivesWanted: DriveCount },
   CopyLink: { key: Schema.Int },
   /** Asks where to save it first. */
   Download: { delivery: DeliveryId },
   DropDraft: {},
+  /** Puts a card's result away and keeps what was picked, for the next copy. */
+  PutCardAway: {},
   Quit: {},
   /** The window has its listener on and wants the current snapshot. */
   Ready: {},
+  RemoveDestination: { path: Schema.String },
   /** Shows a finished download in the file manager. Nothing is ever opened. */
   Reveal: { key: Schema.Int },
   Send: {
@@ -83,5 +94,6 @@ export const Intent = Schema.TaggedUnion({
   SetStartAtLogin: { enabled: Schema.Boolean },
   SignIn: {},
   SignOut: {},
+  StopCard: {},
 });
 export type Intent = typeof Intent.Type;
