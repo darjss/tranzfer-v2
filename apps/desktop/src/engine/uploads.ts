@@ -329,12 +329,13 @@ const make = Effect.gen(function* makeUploads() {
       .ask(
         (api) =>
           api.CreateDelivery({
-            files: store.uploads(job.key).map(({ id, modified_at, path, size }) => ({
+            files: store.uploads(job.key).map((file) => ({
               contentType: null,
-              id,
-              lastModified: modified_at,
-              path,
-              size,
+              fingerprint: { sha256: file.fingerprint, version: file.fingerprint_version },
+              id: file.id,
+              lastModified: file.modified_at,
+              path: file.path,
+              size: file.size,
             })),
             id: job.delivery,
             recipients: job.people.map(({ id }) => id),

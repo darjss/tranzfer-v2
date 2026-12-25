@@ -37,6 +37,7 @@ export type JobRow = typeof JobRow.Type;
 
 const UploadFile = Schema.Struct({
   fingerprint: Schema.String,
+  fingerprint_version: Schema.Literal(1),
   id: TransferId,
   job: Schema.Int,
   modified_at: Schema.Int,
