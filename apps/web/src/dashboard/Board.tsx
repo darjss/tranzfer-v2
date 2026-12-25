@@ -134,7 +134,7 @@ function StartOver(props: {
 interface RowActions {
   readonly cancel: (deliveryId: DeliveryId) => Promise<string | undefined>;
   readonly select: (id: string) => void;
-  readonly sendAgain: () => void;
+  readonly sendAgain: (delivery: Delivery) => void;
 }
 
 const sameMembers = (a: readonly Delivery[], b: readonly Delivery[]) =>
@@ -357,7 +357,9 @@ function Row(
         <StartOver
           cancel={props.cancel}
           deliveryId={props.delivery.id}
-          sendAgain={props.sendAgain}
+          sendAgain={() => {
+            props.sendAgain(props.delivery);
+          }}
         />
       </Show>
     </li>

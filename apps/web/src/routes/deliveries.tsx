@@ -559,7 +559,8 @@ const DeliveriesPage = () => {
                   deliveries={deliveries}
                   online={online()}
                   select={select}
-                  sendAgain={() => {
+                  sendAgain={(delivery) => {
+                    setPicked(delivery.recipients.map((person) => person.id));
                     filesInput?.click();
                   }}
                 />
