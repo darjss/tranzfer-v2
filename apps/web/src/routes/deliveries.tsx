@@ -159,7 +159,7 @@ const DeliveriesPage = () => {
     update,
   } = createDeliveries(runtime);
   const { close: closeRequest, create: createRequest, requests } = createRequests(runtime);
-  const { accept, block, invite, people, remove, unblock } = createPeople(runtime);
+  const { accept, block, invite, inviting, people, remove, unblock } = createPeople(runtime);
   // While a request is open, people may be uploading into it. Their deliveries
   // reach this page only by being read, so read both lists now and then.
   createEffect(
@@ -537,6 +537,7 @@ const DeliveriesPage = () => {
                   accept={accept}
                   block={block}
                   invite={invite}
+                  inviting={inviting()}
                   people={people}
                   remove={remove}
                   unblock={unblock}

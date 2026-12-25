@@ -2,7 +2,7 @@ import type { Connection, ConnectionId } from "@tranzfer/contracts";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import type * as ManagedRuntime from "effect/ManagedRuntime";
-import { action, createOptimisticStore, refresh } from "solid-js";
+import { action, createOptimistic, createOptimisticStore, refresh } from "solid-js";
 
 import { ApiClient } from "../api/client";
 import { appError } from "../api/errors";
@@ -52,7 +52,9 @@ export const createPeople = (runtime: ManagedRuntime.ManagedRuntime<AppServices,
     return Exit.isFailure(exit) ? appError(exit.cause).message : undefined;
   });
 
+  const [inviting, setInviting] = createOptimistic(false);
   const invite = action(async function* invite(email: string) {
+    setInviting(true);
     const exit = await runtime.runPromiseExit(
       ApiClient.use((api) => api.InviteConnection({ email })),
     );
@@ -67,6 +69,7 @@ export const createPeople = (runtime: ManagedRuntime.ManagedRuntime<AppServices,
     block: async (connectionId: ConnectionId) =>
       await change(connectionId, "blocked", (api) => api.BlockConnection({ connectionId })),
     invite,
+    inviting,
     people,
     remove: async (connectionId: ConnectionId) =>
       await change(connectionId, undefined, (api) => api.RemoveConnection({ connectionId })),

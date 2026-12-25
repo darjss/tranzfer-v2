@@ -183,11 +183,11 @@ function Person(props: Actions & { person: Connection }) {
 export function People(
   props: Actions & {
     invite: (email: string) => Promise<string | undefined>;
+    inviting: boolean;
     people: readonly Connection[];
   },
 ) {
   const [email, setEmail] = createSignal("");
-  const [busy, setBusy] = createSignal(false);
   const [problem, setProblem] = createSignal<string>();
   // Invites waiting on this person come first.
   const sorted = createMemo(
@@ -203,10 +203,8 @@ export function People(
       setProblem(`"${address}" doesn't look like an email address.`);
       return;
     }
-    setBusy(true);
     setProblem(undefined);
     const failure = await props.invite(address);
-    setBusy(false);
     setProblem(failure);
     if (failure === undefined) {
       setEmail("");
@@ -250,9 +248,9 @@ export function People(
             type="email"
             value={email()}
           />
-          <Button css={{ flexShrink: 0 }} disabled={busy()} size="sm" type="submit">
+          <Button css={{ flexShrink: 0 }} disabled={props.inviting} size="sm" type="submit">
             <PhUserPlusBold />
-            {busy() ? "Inviting…" : "Invite"}
+            {props.inviting ? "Inviting…" : "Invite"}
           </Button>
         </div>
         <Show when={problem()}>
