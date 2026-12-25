@@ -1,6 +1,6 @@
 import { join } from "node:path";
 
-import { app, ipcMain, Menu } from "electron";
+import { app, dialog, ipcMain, Menu } from "electron";
 import * as Effect from "effect/Effect";
 import * as FiberSet from "effect/FiberSet";
 import * as Layer from "effect/Layer";
@@ -79,11 +79,25 @@ const Main = Intents.pipe(
   ),
 );
 
+// electron-builder's AppImage launcher adds --no-sandbox by itself where the
+// system denies user namespaces, as Ubuntu does by default since 24.04. Rather
+// than run unprotected without a word, the app says what works there.
+const launchedUnsandboxed =
+  process.env.APPIMAGE !== undefined && app.commandLine.hasSwitch("no-sandbox");
+
 registerScheme();
 if (app.requestSingleInstanceLock()) {
   // Quitting ends the process, and Chromium ends the engine with it. SQLite's
   // log makes that safe at any point.
   void app.whenReady().then(() => {
+    if (launchedUnsandboxed) {
+      dialog.showErrorBox(
+        "Tranzfer can't start safely from this file",
+        "This system doesn't let an AppImage use the browser sandbox that protects you. Install the .deb package instead, which sets it up.",
+      );
+      app.exit(1);
+      return;
+    }
     // macOS needs its menu for Quit and Copy; elsewhere a bare window has none.
     if (process.platform !== "darwin") {
       Menu.setApplicationMenu(null);

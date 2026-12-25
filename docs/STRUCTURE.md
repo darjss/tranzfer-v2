@@ -8,6 +8,8 @@ Use the existing directory tree as the file inventory. Add a package only for a 
 - `packages/upload-core` owns the upload rules the web app and the desktop engine share: which storage failures retry, what R2 already holds, and proof that a local file is still the same one. It runs in a browser and in Node, so it imports only contracts, Effect and `hash-wasm`. Scheduling, stored recovery records and UI state stay in each app.
 - `apps/api/src/infrastructure` owns everything Cloudflare or Alchemy: R2 storage, Better Auth, the stage, Polar access, Axiom telemetry and the browser trace relay. Stage checks live here and nowhere else.
 - `apps/web/src/routes` owns page and HTTP route entry points. `api` owns clients and the Solid bridge. `ui` owns reused presentation. Keep feature state beside its consumers.
+- `packages/theme` owns the design tokens web and desktop share, as one Panda preset.
+- `apps/desktop/src` owns the desktop app, one folder per process: `main` (window, tray, session, sign-in), `engine` (network and local database), `preload` and `renderer`. `shared` holds the schemas that cross between them; each side decodes what it receives. The renderer imports nothing from `main` or `engine`, and never sees the session.
 - `infra/alchemy.run.ts` composes the stack. `infra/polar-provider.ts` holds the Alchemy providers for Polar products and webhook endpoints. The API Worker's resources and bindings live in `apps/api/src/resources.ts` and `index.ts`.
 
 ## Scope and dependencies

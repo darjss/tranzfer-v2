@@ -10,6 +10,12 @@ Use `https://tranzfer.localhost`. Alchemy runs both Workers locally against a re
 
 Run `vp check`, `vp run test` and `vp run build` before committing. An empty test run is not passing coverage.
 
+## Desktop
+
+`TRANZFER_SERVER=https://staging.tranzfer.app vp run --filter @tranzfer/desktop dev` builds the app and starts it against that server; without the variable it uses production. For a local stack use `TRANZFER_SERVER=https://tranzfer.localhost` and point `NODE_EXTRA_CA_CERTS` at the Portless CA. Every server but production gets its own data folder.
+
+`vp run --filter @tranzfer/desktop package` builds this system's packages into `apps/desktop/release`. A packaged app ignores `TRANZFER_SERVER` when it runs; set it while building to make a staging build.
+
 ## Deployment
 
 From the main checkout, run `vp run build`, inspect `vp run plan:production`, then run `vp run deploy:production`. The deploy asks for approval after it prints the plan. The production workflow declares its required GitHub secrets in [.github/workflows/deploy.yml](.github/workflows/deploy.yml).
