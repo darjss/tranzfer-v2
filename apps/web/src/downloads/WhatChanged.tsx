@@ -46,7 +46,7 @@ export const WhatChanged = (props: {
       </p>
       <Show when={props.changes.removed.length > 0}>
         <details class={css({ mt: "1" })}>
-          <summary class={css({ cursor: "pointer" })}>No longer in it</summary>
+          <summary class={css({ cursor: "pointer" })}>Removed files</summary>
           <ul class={css({ listStyle: "none", mt: "1" })}>
             <For each={props.changes.removed}>
               {(path) => (

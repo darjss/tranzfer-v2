@@ -39,11 +39,9 @@ function Details(props: {
   // The version before this one, while it still has files.
   const kept = () =>
     props.delivery.previous?.status === "ready" ? props.delivery.previous : undefined;
+  const unreplaced = () => props.delivery.replacement === null;
   // Files someone else uploaded aren't the sender's to pick again.
-  const replaceable = () =>
-    props.delivery.replacement === null &&
-    (props.delivery.status === "expired" ||
-      (props.delivery.status === "ready" && props.delivery.uploader === null));
+  const fromSender = () => props.delivery.status === "ready" && props.delivery.uploader === null;
   const cancelWarning = () => {
     if (uploadingNext()) {
       return `Cancel it? The link stops working until version ${props.delivery.version + 1} is uploaded, and these files are deleted.`;
@@ -143,40 +141,8 @@ function Details(props: {
       />
 
       {/* Keyed, so a pick for one delivery never shows under another. */}
-      <Show when={replaceable() && props.delivery.id} keyed>
+      <Show when={props.delivery.status === "expired" && unreplaced() && props.delivery.id} keyed>
         {(_id) => <ReviveLink delivery={props.delivery} revival={props.revival} />}
-      </Show>
-
-      <Show when={uploadingNext()}>
-        <section class={sheetBlock}>
-          <h3 class={sheetHeading}>Version {props.delivery.version + 1} is uploading</h3>
-          <p class={css({ color: "ink/80", mt: "2", textStyle: "sm" })}>
-            It takes over this link when every file is in. To send something else instead, cancel it
-            first.
-          </p>
-        </section>
-      </Show>
-
-      <Show when={props.delivery.status === "ready" ? kept() : undefined}>
-        {(previous) => (
-          <section class={sheetBlock}>
-            <h3 class={sheetHeading}>Version {props.delivery.version - 1}</h3>
-            <p class={css({ color: "ink/80", mb: "3", mt: "2", textStyle: "sm" })}>
-              The link no longer serves it. We keep its files until{" "}
-              <Show when={previous().expiresAt}>{(expiresAt) => sentAt(expiresAt())}</Show> so
-              downloads under way can finish, and until then they count toward your space.
-            </p>
-            <Button
-              onClick={() => {
-                void cancel(previous().id);
-              }}
-              size="xs"
-              variant="outline"
-            >
-              Delete them now
-            </Button>
-          </section>
-        )}
       </Show>
 
       <section class={sheetBlock}>
@@ -232,6 +198,42 @@ function Details(props: {
           <h3 class={sheetHeading}>Sent to</h3>
           <Recipients recipients={props.delivery.recipients} />
         </section>
+      </Show>
+
+      <Show when={fromSender() && unreplaced() && props.delivery.id} keyed>
+        {(_id) => <ReviveLink delivery={props.delivery} revival={props.revival} />}
+      </Show>
+
+      <Show when={uploadingNext()}>
+        <section class={sheetBlock}>
+          <h3 class={sheetHeading}>Version {props.delivery.version + 1} is uploading</h3>
+          <p class={css({ color: "ink/80", mt: "2", textStyle: "sm" })}>
+            It takes over this link when every file is in. To send something else instead, cancel it
+            first.
+          </p>
+        </section>
+      </Show>
+
+      <Show when={props.delivery.status === "ready" ? kept() : undefined}>
+        {(previous) => (
+          <section class={sheetBlock}>
+            <h3 class={sheetHeading}>Version {props.delivery.version - 1}</h3>
+            <p class={css({ color: "ink/80", mb: "3", mt: "2", textStyle: "sm" })}>
+              The link no longer serves it. We keep its files until{" "}
+              <Show when={previous().expiresAt}>{(expiresAt) => <>{sentAt(expiresAt())}</>}</Show>{" "}
+              so downloads under way can finish, and until then they count toward your space.
+            </p>
+            <Button
+              onClick={() => {
+                void cancel(previous().id);
+              }}
+              size="xs"
+              variant="outline"
+            >
+              Delete them now
+            </Button>
+          </section>
+        )}
       </Show>
 
       <DeliveryFiles transfers={props.delivery.transfers} />

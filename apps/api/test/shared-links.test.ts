@@ -63,7 +63,7 @@ layer(domainLayer(storage.layer))("SharedLinks", (it) => {
       const shared = yield* links.open(token);
       expect(shared.title).toBe("Clips");
       expect(shared.files).toEqual([
-        { path: "clips/a.mov", size: 3, url: `memory://get/${file.objectKey}` },
+        { etag: "m", path: "clips/a.mov", size: 3, url: `memory://get/${file.objectKey}` },
       ]);
 
       yield* TestClock.adjust("4 days");
