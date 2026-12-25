@@ -85,7 +85,7 @@ Capacity is active transfer space. It isn't storage you keep, and it isn't a mon
 
 A new delivery that would push active space past the plan's limit is refused before any bytes upload, with copy that names the limit and the upgrade.
 
-A file the sender already has in another live delivery isn't uploaded again (see [RELIABILITY.md](RELIABILITY.md#files-already-stored)), but it counts again. Each delivery holds its own copy with its own end date, so two live deliveries of the same 200 GB use 400 GB. Cancelling the old one gives its space back at once and leaves the new one alone. To stay inside a tight plan, send the new version first and then cancel the old one, or there is nothing left to copy from.
+A file the sender already has in another live delivery isn't uploaded again (see [RELIABILITY.md](RELIABILITY.md#files-already-stored)), but it counts again. Each delivery holds its own copy with its own end date, so two live deliveries of the same 200 GB use 400 GB. Cancelling the old one gives its space back at once and leaves the new one alone. Sending a [new version](#versions) of a delivery does that by itself a day after it is ready.
 
 ## Email
 
@@ -131,9 +131,26 @@ A sender can name up to 10 connected people on a new delivery. It lands in each 
 - The link's password is for whoever holds the link. A named person never needs it.
 - The sender sees each person as "Not opened yet", "Downloading", "Received" or "No longer connected". "Received" means their client reported every file saved, so a download in the browser's own manager stays "Downloading".
 - When a connection ends, its deliveries leave the inbox, because someone who blocks a person shouldn't keep getting their titles and notes. The sender sees "No longer connected" after a block and a removal alike, and connecting again brings live deliveries back. "Received" stays.
-- Hiding a delivery takes it off the person's list for good. The sender isn't told.
+- Hiding a delivery takes it off the person's list for good, unless a new [version](#versions) arrives. The sender isn't told.
 - The inbox lists the 100 newest live deliveries.
 - Space counts once, against the sender. Nobody is emailed about a new inbox delivery.
+
+## Versions
+
+A sender can send a new version of a delivery that is still live. They pick all the files again; unchanged ones are copied instead of uploaded. The recipient keeps the same link and the same inbox entry. `apps/api/src/revivals.ts` holds the rules, and bringing back an expired link follows the same ones:
+
+- The rule a sender can count on: the link serves version 1 until every file of version 2 is in, then version 2. Never both, and never part of one.
+- Version 2 is a delivery of its own, with its own lifetime, counted from when it is ready, and its own title. It starts with version 1's note. The password belongs to the link, so it carries over, and changing it while version 2 uploads applies at once.
+- Both versions count toward the plan's space, and the Free delivery caps count each one. If both don't fit, version 2 is refused before any byte uploads and version 1 stays up.
+- After the switch the link no longer serves version 1. Its files stay one more day, or until its own expiry if that is sooner, so downloads under way can finish. The sender can delete them earlier to get the space back.
+- One new version can upload at a time. Cancelling it, or leaving it unfinished for 7 days, changes nothing for version 1.
+- If version 1 expires while version 2 uploads, the link says it is still uploading and works again when version 2 is complete. If the sender cancels version 1 in that time, the link stops working until then.
+- Cancelling version 2 once it is ready ends the link and deletes version 1's files too. Version 1 doesn't come back.
+- It goes to everyone version 1 named who is still connected. The inbox shows one version, the newest that is ready. Hiding it hides that version only, so the next one shows up again.
+- "Received version 1" never counts for version 2. The sender sees which version each person has all of.
+- The recipient sees the version number and which files are new, changed and removed since the version before. A file counts as unchanged only when storage's hashes agree, and a renamed file shows as one removed and one new.
+- Only the current version can be asked for again after it expires.
+- Uploads through a file request have no versions, because the files aren't the owner's to pick again.
 
 ## Dead links
 
@@ -142,11 +159,11 @@ A recipient who opens an expired link can press "Ask for it again" and leave a n
 - Only an expired link offers it. A cancelled, revoked, unknown or bad-signature link answers exactly as it does when opened, and a refusal isn't counted, so nothing tells those links apart. A link with a password asks for the password first.
 - The files are gone within minutes of expiry and nothing keeps them longer, so bringing a link back means uploading them again. The sender picks the files, and the browser compares them with what the link held ([RELIABILITY.md](RELIABILITY.md)). Anything different is listed before a byte is sent, and the sender decides.
 - The revived delivery is a new delivery that takes over the old one's link, password and note. Plan space, link lifetime and the Free delivery caps apply as to any other. It lasts as many days as the old one, or the plan's maximum if that is less now. It reaches the people the old one named who hadn't received it and are still connected.
-- The link reads "still uploading" until every file is in. Cancelling the revived delivery, or leaving it unfinished for 7 days, ends the link for good.
+- The link reads "still uploading" until every file is in. If the revived delivery is cancelled, or left unfinished for 7 days, the link is expired again and can be brought back again.
 - The same person or the same words asking again changes nothing. A delivery keeps 20 requests, dismissed ones included; past that the page says the request wasn't added.
 - Dismissing takes every request off the delivery and deletes the addresses. The people who asked aren't told, and the same request again stays dismissed.
 - The sender gets one email per expired delivery, however many people ask. It repeats nothing they typed, because anyone with the link could have typed it; the dashboard shows their words as plain text. A sender out of daily emails gets none, and the next request tries again.
-- The sender sees that someone left an address, never the address. The sweep emails each one when the link works again and deletes the address as it sends. An address nobody used is deleted after 30 days, or when the request is dismissed or the revived delivery ends.
+- The sender sees that someone left an address, never the address. The sweep emails each one when the link works again and deletes the address as it sends. An address nobody used is deleted after 30 days, when the request is dismissed, or when a revived delivery that was ready ends.
 - Both emails count against the sender's 50 a day and everyone's 800.
 
 ## File requests
