@@ -548,31 +548,33 @@ export class Emails extends Context.Service<
 
           sendBack: Effect.gen(function* sendBack() {
             const now = yield* Clock.currentTimeMillis;
-            const due = yield* db
-              .select({
-                askId: schema.deliveryAsk.id,
-                deliveryId: schema.delivery.id,
-                // The query below keeps rows with an address only.
-                email: sql<string>`${schema.deliveryAsk.email}`.as("asker_email"),
-                senderId: schema.delivery.senderId,
-                senderName: schema.user.name,
-              })
-              .from(schema.deliveryAsk)
-              .innerJoin(
-                schema.delivery,
-                eq(schema.delivery.revives, schema.deliveryAsk.deliveryId),
-              )
-              .innerJoin(schema.user, eq(schema.user.id, schema.delivery.senderId))
-              .where(
-                and(
-                  isNotNull(schema.deliveryAsk.email),
-                  eq(schema.delivery.status, "ready"),
-                  gt(schema.delivery.expiresAt, new Date(now)),
-                ),
-              )
-              // Rows held back by a full cap must not fill every batch.
-              .orderBy(sql`random()`)
-              .limit(BACK_PER_SWEEP);
+            const due = yield* (
+              db
+                .select({
+                  askId: schema.deliveryAsk.id,
+                  deliveryId: schema.delivery.id,
+                  // The query below keeps rows with an address only.
+                  email: sql<string>`${schema.deliveryAsk.email}`.as("asker_email"),
+                  senderId: schema.delivery.senderId,
+                  senderName: schema.user.name,
+                })
+                .from(schema.deliveryAsk)
+                .innerJoin(
+                  schema.delivery,
+                  eq(schema.delivery.revives, schema.deliveryAsk.deliveryId),
+                )
+                .innerJoin(schema.user, eq(schema.user.id, schema.delivery.senderId))
+                .where(
+                  and(
+                    isNotNull(schema.deliveryAsk.email),
+                    eq(schema.delivery.status, "ready"),
+                    gt(schema.delivery.expiresAt, new Date(now)),
+                  ),
+                )
+                // Rows held back by a full cap must not fill every batch.
+                .orderBy(sql`random()`)
+                .limit(BACK_PER_SWEEP)
+            );
             const told = yield* Effect.forEach(
               due,
               ({ askId, deliveryId, email, senderId, senderName: name }) =>

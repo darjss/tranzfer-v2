@@ -81,7 +81,10 @@ export const LinkAsked = Schema.Struct({ full: Schema.Boolean, willEmail: Schema
 export type LinkAsked = typeof LinkAsked.Type;
 
 /** The link works, or its files are uploading again, so there is nothing to ask for. */
-export class LinkNotExpired extends Schema.TaggedError<LinkNotExpired>()("LinkNotExpired", {}) {}
+export class LinkNotExpired extends Schema.TaggedError<
+  LinkNotExpired,
+  { readonly brand: unique symbol }
+>()("LinkNotExpired", {}) {}
 
 export const passwordLength = { max: 128, min: 8 } as const;
 

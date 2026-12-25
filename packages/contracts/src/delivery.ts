@@ -213,10 +213,10 @@ export const SentFile = Schema.Struct({
 export type SentFile = typeof SentFile.Type;
 
 /** `revives` names a delivery that isn't the caller's, hasn't expired or was already revived. */
-export class DeliveryNotRevivable extends Schema.TaggedError<DeliveryNotRevivable>()(
-  "DeliveryNotRevivable",
-  {},
-) {}
+export class DeliveryNotRevivable extends Schema.TaggedError<
+  DeliveryNotRevivable,
+  { readonly brand: unique symbol }
+>()("DeliveryNotRevivable", {}) {}
 
 /** Missing, or owned by someone else; the two look the same. */
 export class DeliveryNotFound extends Schema.TaggedError<
