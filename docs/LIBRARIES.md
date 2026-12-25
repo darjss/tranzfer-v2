@@ -142,10 +142,11 @@ Docs are local: `node_modules/vite-plus/docs` and `node_modules/vite-plus/AGENTS
 
 ## Uppy
 
-Source is `apps/web/node_modules/@uppy/{core,aws-s3}/lib`. `patches/@uppy__aws-s3@6.2.2.patch` adds `partConcurrency` (default 1) and makes `ListParts` follow `NextPartNumberMarker`; `docs/STACK.md` mentions only the second. Port it with pnpm's patch flow on every Uppy bump.
+Source is `apps/web/node_modules/@uppy/{core,aws-s3}/lib`. Since `@uppy/aws-s3` 6.4 Uppy sends parts in parallel and follows `ListParts` pages itself, so our old patch is gone.
 
-- `apps/web/src/uploads/uploads.ts` sets `partConcurrency` to 6 because R2 speaks HTTP/1.1 and Chromium opens six connections per origin. Six fill them; more would queue behind the same connections.
-- `uppy.upload()` retries every errored file on the instance (`Uppy.js:1491`), not only the one you asked about.
+- `apps/web/src/uploads/uploads.ts` sets `limit` to 6, for all files and parts together, because R2 speaks HTTP/1.1 and Chromium opens six connections per origin. Six fill them; more would queue behind the same connections.
+- `uppy.upload()` retries every errored file on the instance (`Uppy.js:1583`), not only the one you asked about.
+- When `ListParts` answers `NoSuchUpload`, Uppy asks for a new multipart upload and sends the file again from zero. `sign` in `uploads.ts` refuses that `Create`, so the file fails as `gone` (RELIABILITY.md: never restart silently). Recheck this on every Uppy bump.
 
 ## Better Auth
 
