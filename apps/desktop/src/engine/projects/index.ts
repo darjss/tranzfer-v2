@@ -1,14 +1,19 @@
-import { open, realpath } from "node:fs/promises";
+import { open, realpath, stat } from "node:fs/promises";
+import { basename } from "node:path";
 
 import * as Effect from "effect/Effect";
 
+import type { ProjectHelp, ScanProgress } from "../../shared/projects";
 import { openDisk } from "./disk";
-import { describe, locate } from "./locate";
+import { companions, locate } from "./locate";
 import { readPremiere } from "./premiere";
 import type { Reference } from "./premiere";
 import { UnreadableProject } from "./unreadable-project";
 
 const PROJECT_BYTES = 1024 ** 3;
+// A drive that doesn't answer holds a disk thread for as long as it likes. Two
+// at a time leaves the rest to the transfers.
+const LOOKS = 2;
 
 const unreadable = (cause: unknown) => {
   if (cause instanceof UnreadableProject) {
@@ -21,39 +26,74 @@ const unreadable = (cause: unknown) => {
 
 const readProjectFile = Effect.fn("Projects.readProjectFile")(function* readProjectFile(
   path: string,
+  tell: (progress: ScanProgress) => void,
 ) {
+  // Looked at first, because opening a pipe waits for whoever writes to it.
+  const { isFile, size } = yield* Effect.tryPromise({
+    catch: unreadable,
+    try: async () => {
+      const stats = await stat(path);
+      return { isFile: stats.isFile(), size: stats.size };
+    },
+  });
+  if (!isFile) {
+    return yield* new UnreadableProject({ reason: "not-premiere" });
+  }
+  if (size > PROJECT_BYTES) {
+    return yield* new UnreadableProject({ reason: "too-large" });
+  }
   const file = yield* Effect.acquireRelease(
     Effect.tryPromise({ catch: unreadable, try: () => open(path) }),
     (handle) => Effect.promise(() => handle.close()),
   );
-  const stats = yield* Effect.tryPromise({ catch: unreadable, try: () => file.stat() });
-  if (!stats.isFile()) {
-    return yield* new UnreadableProject({ reason: "not-premiere" });
-  }
-  if (stats.size > PROJECT_BYTES) {
-    return yield* new UnreadableProject({ reason: "too-large" });
-  }
-  const contents = yield* Effect.tryPromise({
+  return yield* Effect.tryPromise({
     catch: unreadable,
-    try: (signal) => readPremiere(file, signal),
+    try: (signal) =>
+      readPremiere(file, signal, (done) => {
+        tell({ done, name: basename(path), step: "reading", total: size });
+      }),
   });
-  return { ...contents, size: stats.size };
 }, Effect.scoped);
 
 /**
  * Every file a Premiere project uses and where it is on this computer. Sends
  * nothing and opens nothing but the project. README.md says what can go wrong.
  */
-export const readProject = Effect.fn("Projects.read")(function* readProject(path: string) {
-  const { build, extras, references, size, version } = yield* readProjectFile(path);
+export const readProject = Effect.fn("Projects.read")(function* readProject(
+  path: string,
+  { chosen, lookIn }: ProjectHelp,
+  tell: (progress: ScanProgress) => void,
+) {
+  const { build, extras, references, version } = yield* readProjectFile(path, tell);
   const at = yield* Effect.tryPromise({ catch: unreadable, try: () => realpath(path) });
-  const disk = yield* Effect.tryPromise({ catch: unreadable, try: () => openDisk(at) });
+  const disk = yield* Effect.acquireRelease(
+    Effect.tryPromise({
+      catch: unreadable,
+      try: () => openDisk(at, [...lookIn, ...chosen.map((choice) => choice.path)]),
+    }),
+    ({ stop }) => Effect.sync(stop),
+  );
+  const file = yield* Effect.promise(() => disk.look(at));
+  if (file === undefined) {
+    return yield* new UnreadableProject({ reason: "not-found" });
+  }
 
+  let done = 0;
   const located = yield* Effect.forEach(
     references,
     (reference) =>
-      Effect.promise(async () => ({ place: await locate(disk, reference), reference })),
-    { concurrency: 16 },
+      Effect.promise(async () => {
+        const choice = chosen.find(({ stored }) => stored === reference.stored);
+        const byHand = choice === undefined ? undefined : await disk.look(choice.path);
+        const place =
+          byHand === undefined
+            ? await locate(disk, reference, lookIn)
+            : { candidates: [], file: byHand, status: "chosen" as const };
+        done += 1;
+        tell({ done, name: basename(at), step: "looking", total: references.length });
+        return { place, reference };
+      }),
+    { concurrency: LOOKS },
   );
   // Two clips on one file means at least one of them is a guess.
   const claims = new Map<string, Set<Reference>>();
@@ -68,43 +108,40 @@ export const readProject = Effect.fn("Projects.read")(function* readProject(path
     located,
     ({ place, reference }) =>
       Effect.promise(async () => {
-        const { embedded, frames, offline, role, stored, title } = reference;
-        const { candidates, file, status } = place;
-        const known = { embedded, frames, offline, role, stored, title };
-        if (file === undefined) {
-          return {
-            ...known,
-            candidates,
-            searchCut: "searchCut" in place && place.searchCut,
-            status,
-          };
+        const { file: hit, status } = place;
+        if (hit === undefined) {
+          return { ...reference, candidates: place.candidates, found: undefined, status };
         }
-        if (status === "moved" && (claims.get(file.real)?.size ?? 0) > 1) {
+        if (status === "moved" && (claims.get(hit.real)?.size ?? 0) > 1) {
           return {
-            ...known,
-            candidates: [file.at],
-            searchCut: false,
+            ...reference,
+            candidates: [hit.at],
+            found: undefined,
             status: "ambiguous" as const,
           };
         }
         const found = {
-          at: file.at,
-          modifiedAt: file.modifiedAt,
-          onlineOnly: file.onlineOnly,
-          real: file.real,
-          size: file.size,
-          ...(await describe(disk, reference, file)),
+          ...(await companions(disk, reference, hit)),
+          /** The project's own relative path leads to it. */
+          atRelative: [...reference.relative].some((path) => {
+            const local = disk.relative(path);
+            return local === hit.at || local === hit.spot;
+          }),
+          file: hit,
         };
-        return { ...known, candidates, found, searchCut: false, status };
+        return { ...reference, candidates: [], found, status };
       }),
-    { concurrency: 16 },
+    { concurrency: LOOKS },
   );
 
   return {
     /** Some folder or file refused a look, so a missing file may be there. */
     denied: disk.wasDenied(),
+    device: disk.device,
     extras,
     files,
-    project: { at, build, size, version },
+    project: { build, file, folder: disk.folder, version },
+    searchCut: located.some(({ place }) => "searchCut" in place && place.searchCut),
   };
-});
+}, Effect.scoped);
+export type ReadProject = Effect.Success<ReturnType<typeof readProject>>;

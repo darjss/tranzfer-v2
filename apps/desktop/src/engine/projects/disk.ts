@@ -1,11 +1,12 @@
 import { opendir, readdir, realpath, stat } from "node:fs/promises";
-import { dirname, join, normalize, parse, sep } from "node:path";
+import { basename, dirname, join, normalize, parse, sep } from "node:path";
 
 import { foldName, parseStoredPath } from "./stored-path";
 import type { StoredPath } from "./stored-path";
 
 const windows = process.platform === "win32";
-const SEARCHED = 50_000;
+// Entries looked at in one search. The person can point at a smaller folder.
+const SEARCHED = 200_000;
 const FOLDER = 200_000;
 // Smaller files can live inside a file system's own records and take no blocks.
 const INLINE = 4096;
@@ -23,20 +24,32 @@ export interface OnDisk {
   readonly modifiedAt: number;
   readonly onlineOnly: boolean;
   readonly size: number;
+  /** Where it was found, with its folder's symlinks resolved but not its own. */
+  readonly spot: string;
 }
 
-/** What is on this disk, looked at and never opened. */
-export const openDisk = async (projectFile: string) => {
+/**
+ * What is on this disk, looked at and never opened. `trusted` are paths the
+ * person picked, so a network share among them may be touched.
+ */
+export const openDisk = async (projectFile: string, trusted: readonly string[]) => {
   const folder = dirname(projectFile);
-  const { dev: device } = await stat(folder);
+  const { dev: device } = await stat(folder, { bigint: true });
+  const roots = new Set([projectFile, ...trusted].map(pathRoot));
   const listings = new Map<string, Promise<ReadonlyMap<string, string>>>();
+  const folders = new Map<string, Promise<string>>();
   let denied = false;
+  let stopped = false;
 
   // On Windows a look at \\server\share sends that server a password hash.
   const touchable = (path: string) =>
-    windows
-      ? /^[a-z]:\\/iu.test(path) || pathRoot(path) === pathRoot(projectFile)
-      : !untouchable.test(path);
+    windows ? /^[a-z]:\\/iu.test(path) || roots.has(pathRoot(path)) : !untouchable.test(path);
+
+  const realFolder = (path: string) => {
+    const known = folders.get(path) ?? realpath(path);
+    folders.set(path, known);
+    return known;
+  };
 
   /** The regular file at `path`, or undefined for none, a refusal or anything else. */
   const look = async (path: string): Promise<OnDisk | undefined> => {
@@ -47,15 +60,17 @@ export const openDisk = async (projectFile: string) => {
     try {
       // A mapped Windows drive resolves to its share. It's already signed in.
       const real = await realpath(path);
-      const file = await stat(real);
+      const file = await stat(real, { bigint: true });
       return file.isFile()
         ? {
             at: path,
-            device: file.dev,
-            modifiedAt: Math.trunc(file.mtimeMs),
-            onlineOnly: file.size > INLINE && file.blocks === 0,
+            device: Number(file.dev),
+            // As source.ts rounds it, which compares the two when it sends.
+            modifiedAt: Math.max(Number(file.mtimeNs / 1_000_000n), 0),
+            onlineOnly: file.size > INLINE && file.blocks === 0n,
             real,
-            size: file.size,
+            size: Number(file.size),
+            spot: join(await realFolder(dirname(path)), basename(path)),
           }
         : undefined;
     } catch (error) {
@@ -110,16 +125,25 @@ export const openDisk = async (projectFile: string) => {
     return names.flat();
   };
 
-  let search: Promise<{ cut: boolean; files: ReadonlyMap<string, readonly string[]> }> | undefined;
-  /** Every file in the project's folder by folded name. Doesn't follow symlinks. */
-  const beside = () => {
-    search ??= (async () => {
+  const searches = new Map<
+    string,
+    Promise<{ cut: boolean; files: ReadonlyMap<string, readonly string[]> }>
+  >();
+  /** Every file in a folder and below by folded name. Doesn't follow symlinks. */
+  const search = (top: string) => {
+    const known = searches.get(top);
+    if (known !== undefined) {
+      return known;
+    }
+    const read = async () => {
       const files = new Map<string, string[]>();
-      const folders = [folder];
+      const below = [top];
       let seen = 0;
-      for (const current of folders) {
+      for (const current of below) {
         // A folder we may not read is skipped, like one that isn't there.
-        const entries = await readdir(current, { withFileTypes: true }).catch(() => []);
+        const entries = stopped
+          ? []
+          : await readdir(current, { withFileTypes: true }).catch(() => []);
         for (const entry of entries) {
           seen += 1;
           if (seen > SEARCHED) {
@@ -127,7 +151,7 @@ export const openDisk = async (projectFile: string) => {
           }
           const path = join(current, entry.name);
           if (entry.isDirectory()) {
-            folders.push(path);
+            below.push(path);
           } else if (entry.isFile()) {
             const name = foldName(entry.name);
             files.set(name, [...(files.get(name) ?? []), path]);
@@ -135,12 +159,14 @@ export const openDisk = async (projectFile: string) => {
         }
       }
       return { cut: false, files };
-    })();
-    return search;
+    };
+    const found = read();
+    searches.set(top, found);
+    return found;
   };
 
   return {
-    beside,
+    device: Number(device),
     folder,
     list,
     look,
@@ -148,17 +174,16 @@ export const openDisk = async (projectFile: string) => {
     /** Where a stored path points if it was written on this kind of system. */
     native: ({ kind, parts, root }: StoredPath) =>
       windows === (kind !== "posix") ? join(root, sep, ...parts) : undefined,
-    place: ({ device: found, real }: OnDisk) => {
-      if (real.startsWith(folder + sep)) {
-        return "project" as const;
-      }
-      return found === device ? ("drive" as const) : ("elsewhere" as const);
-    },
     /** A path stored relative to the project. Never one with a root of its own. */
     relative: (stored: string) => {
       const path = windows ? stored : stored.replaceAll("\\", "/");
       const own = /^[a-z]:|^[\\/]/iu.test(path) || parseStoredPath(path) !== undefined;
       return own ? undefined : join(folder, path);
+    },
+    search,
+    /** Ends a search that is under way. */
+    stop: () => {
+      stopped = true;
     },
     wasDenied: () => denied,
   };

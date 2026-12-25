@@ -6,15 +6,25 @@ import { foldName, parseStoredPath } from "./stored-path";
 
 const FRAMES = 1_000_000;
 
-const opaque = new Set([".aegraphic", ".aep", ".aepx", ".mogrt", ".prproj"]);
-const editorTypes = new Set(
-  `3dl aac aegraphic aep aepx ai aif aiff ari arx avi avif bmp braw cin crm csp cube dng dpx dv eps
-  exr flac gif hdr heic heif itx jpeg jpg look lut m2t m2ts m2v m4a m4v mkv mogrt mov mp3 mp4 mpeg
-  mpg mts mxf nev ogg omf opus pdf png prproj psb psd r3d srt stl svg tga tif tiff ts ttml vob vtt wav
-  webm webp wma wmv xml`
+const projects = new Set([".aegraphic", ".aep", ".aepx", ".mogrt", ".prproj"]);
+// Pictures, sound, LUTs, captions and fonts. A type that isn't here only costs a question.
+const mediaTypes = new Set(
+  `3dl 3gp aac ac3 ai aif aiff ari arx avi avif bmp braw cin crm csp cube dng dpx dv eps exr flac gif hdr
+  heic heif itx jpeg jpg look lut m2t m2ts m2v m4a m4v mcc mkv mov mp3 mp4 mpeg mpg mts mxf nev ogg
+  opus otf png psb psd r3d scc srt stl svg tga tif tiff ts ttc ttf ttml vob vtt wav webm webp wma
+  wmv`
     .split(/\s+/u)
     .map((extension) => `.${extension}`),
 );
+/** What a file is by its name, after symlinks. Nothing is opened to find out. */
+export const kindOf = ({ real }: OnDisk) => {
+  const extension = foldName(extname(real));
+  if (projects.has(extension)) {
+    return "project" as const;
+  }
+  return mediaTypes.has(extension) ? ("media" as const) : ("other" as const);
+};
+
 const sidecars = [".xmp", ".sidecar", ".rmd", ".xml", "m01.xml", ".cpi", ".bim", ".ppn", ".smi"];
 
 const uniqueFiles = (files: readonly (OnDisk | undefined)[]) => {
@@ -42,10 +52,21 @@ const sameTail = (path: string, parts: readonly string[]) => {
   return differs === -1 ? stored.length : differs;
 };
 
-/** Finds one stored file, trying the surest place first and stopping at a hit. */
-export const locate = async (disk: Disk, { other, relative, stored }: Reference) => {
+/** The file's own name in a path as the project stores it. */
+export const nameOf = (stored: string) =>
+  parseStoredPath(stored)?.parts.at(-1) ?? stored.split(/[\\/]/u).at(-1) ?? "";
+
+/**
+ * Finds one stored file, trying the surest place first and stopping at a hit.
+ * `lookIn` are folders the person pointed at, where the name alone will do.
+ */
+export const locate = async (
+  disk: Disk,
+  { other, relative, stored }: Reference,
+  lookIn: readonly string[],
+) => {
   const full = [stored, ...other].flatMap((path) => parseStoredPath(path) ?? []);
-  const name = full[0]?.parts.at(-1) ?? stored.split(/[\\/]/u).at(-1) ?? "";
+  const name = nameOf(stored);
   const found = (hits: readonly OnDisk[]) => {
     const [hit] = hits;
     if (hit === undefined) {
@@ -95,29 +116,33 @@ export const locate = async (disk: Disk, { other, relative, stored }: Reference)
     return nearby;
   }
 
-  const { cut, files } = await disk.beside();
-  const scored = (files.get(foldName(name)) ?? []).map((path) => ({
-    path,
-    // Right beside the project is as good as a matching folder name.
-    tail: Math.max(sameTail(path, full[0]?.parts ?? []), dirname(path) === disk.folder ? 2 : 0),
-  }));
-  const best = Math.max(0, ...scored.map(({ tail }) => tail));
-  const hits = await lookAll(
-    disk,
-    scored.filter(({ tail }) => tail === best).map(({ path }) => path),
-  );
-  const match = found(hits);
-  if (match === undefined) {
-    return { candidates: [], file: undefined, searchCut: cut, status: "missing" as const };
+  let searchCut = false;
+  for (const folder of [...lookIn, disk.folder]) {
+    const { cut, files } = await disk.search(folder);
+    searchCut ||= cut;
+    const scored = (files.get(foldName(name)) ?? []).map((path) => ({
+      path,
+      // Right beside the project is as good as a matching folder name.
+      tail: Math.max(sameTail(path, full[0]?.parts ?? []), dirname(path) === disk.folder ? 2 : 0),
+    }));
+    const best = Math.max(0, ...scored.map(({ tail }) => tail));
+    const hits = await lookAll(
+      disk,
+      scored.filter(({ tail }) => tail === best).map(({ path }) => path),
+    );
+    const match = found(hits);
+    if (match !== undefined) {
+      return best > 1 || lookIn.includes(folder)
+        ? match
+        : {
+            ...match,
+            candidates: hits.map(({ at }) => at),
+            file: undefined,
+            status: "ambiguous" as const,
+          };
+    }
   }
-  return best > 1
-    ? match
-    : {
-        ...match,
-        candidates: hits.map(({ at }) => at),
-        file: undefined,
-        status: "ambiguous" as const,
-      };
+  return { candidates: [], file: undefined, searchCut, status: "missing" as const };
 };
 
 /** The card folder a clip sits in, when its clips can continue in other files. */
@@ -153,8 +178,8 @@ const companionsOf = async (disk: Disk, path: string) => {
   });
 };
 
-/** What has to travel with a found file, and what the person should know of it. */
-export const describe = async (disk: Disk, { frames }: Reference, file: OnDisk) => {
+/** What has to travel with a found file. */
+export const companions = async (disk: Disk, { frames }: Reference, file: OnDisk) => {
   const folder = dirname(file.at);
   const names =
     frames === undefined
@@ -167,14 +192,6 @@ export const describe = async (disk: Disk, { frames }: Reference, file: OnDisk) 
   return {
     card: cardOf(file.at),
     framesMissing: frames === undefined ? 0 : Math.max(0, frames - 1 - parts.length),
-    isEditorType: editorTypes.has(foldName(extname(file.real))),
-    opaque: opaque.has(foldName(extname(file.real))),
-    parts: parts.map(({ at, modifiedAt, onlineOnly, size }) => ({
-      at,
-      modifiedAt,
-      onlineOnly,
-      size,
-    })),
-    place: disk.place(file),
+    parts,
   };
 };

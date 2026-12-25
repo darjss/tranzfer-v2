@@ -14,6 +14,11 @@ const BLOB_TEXT = 16 * 1024 * 1024;
 const MEDIA = 100_000;
 const LEAVES = 100_000;
 const EXTRAS = 1000;
+// Characters kept of one object, and of the whole project. A record costs
+// memory besides its text, so each counts for RECORD more.
+const OBJECT_TEXT = 32 * 1024 * 1024;
+const KEPT_TEXT = 64 * 1024 * 1024;
+const RECORD = 100;
 
 const blobs = new Set([
   "CaptionDataTemplateStyle",
@@ -70,6 +75,9 @@ interface Stream {
   readonly lut: string | undefined;
 }
 
+// A short string cut out of a long one keeps the long one in memory. This doesn't.
+const copied = (text: string) => Buffer.from(text).toString();
+
 const attribute = (attributes: string, name: string) =>
   new RegExp(`\\s${name}="([^"]*)"`, "u").exec(attributes)?.[1];
 
@@ -83,12 +91,22 @@ const collector = () => {
   let build = "";
   let version = 0;
   let records = 0;
+  let kept = 0;
   let leaves: Leaf[] = [];
+  let leavesText = 0;
   let object = "";
 
+  const keep = (text: string) => {
+    kept += text.length + RECORD;
+    if (kept > KEPT_TEXT) {
+      throw new UnreadableProject({ reason: "too-large" });
+    }
+    return copied(text);
+  };
   const extra = (kind: Extra["kind"], name: string) => {
     if (extras.size < EXTRAS) {
-      extras.set(`${kind} ${name}`, { kind, name });
+      const own = keep(name);
+      extras.set(`${kind} ${own}`, { kind, name: own });
     } else {
       // Past the limit the list no longer names everything, and says so.
       extras.set("unknown", { kind: "unknown", name: "…" });
@@ -101,19 +119,24 @@ const collector = () => {
     // The same file is written C:/ by one record and C:\ by the next.
     const { parts = [stored], root = "" } = parseStoredPath(stored) ?? {};
     const key = [role === "lut" ? role : "media", root, ...parts].join("\n");
-    const reference = references.get(key) ?? {
+    const known = references.get(key);
+    if (known !== undefined) {
+      return { key, reference: known };
+    }
+    const reference = {
       embedded: false,
       frames: undefined,
       offline: false,
-      other: new Set(),
-      relative: new Set(),
+      other: new Set<string>(),
+      relative: new Set<string>(),
       role,
-      stored,
-      streams: new Set(),
-      title,
+      stored: keep(stored),
+      streams: new Set<string>(),
+      title: keep(title),
     };
-    references.set(key, reference);
-    return { key, reference };
+    const own = keep(key);
+    references.set(own, reference);
+    return { key: own, reference };
   };
 
   const fonts = (found: ReadonlySet<string> | undefined, where: string) => {
@@ -151,7 +174,7 @@ const collector = () => {
     }
     const isProxy = first("IsProxy") === "true";
     const { key, reference } = refer(stored, title, isProxy ? "proxy" : "media");
-    media.set(attribute(leavesOwner, "ObjectUID") ?? "", key);
+    media.set(keep(attribute(leavesOwner, "ObjectUID") ?? ""), key);
     if (!isProxy) {
       reference.role = "media";
     }
@@ -159,17 +182,17 @@ const collector = () => {
     reference.offline ||= !["", "0"].includes(first("OfflineReason"));
     for (const { text } of all("ActualMediaFilePath")) {
       if (text !== stored) {
-        reference.other.add(text);
+        reference.other.add(keep(text));
       }
     }
     for (const { text } of all("RelativePath")) {
-      reference.relative.add(text);
+      reference.relative.add(keep(text));
     }
     if (!isFull) {
-      reference.relative.add(stored);
+      reference.relative.add(keep(stored));
     }
     const stream = leaves.find((leaf) => leaf.name === "VideoStream")?.attributes ?? "";
-    reference.streams.add(attribute(stream, "ObjectRef") ?? "");
+    reference.streams.add(keep(attribute(stream, "ObjectRef") ?? ""));
   };
 
   const readParameter = () => {
@@ -211,7 +234,7 @@ const collector = () => {
     if (name === "AE.ADBE LUT Transform" && first("InstanceName") !== "") {
       extra("lut", first("InstanceName"));
     } else if (name !== "" && !adobeEffect.test(name) && !name.startsWith("Internal ")) {
-      effects.add(audioId.test(name) ? name : `${name}\n${first("DisplayName") || name}`);
+      effects.add(keep(audioId.test(name) ? name : `${name}\n${first("DisplayName") || name}`));
     }
   };
 
@@ -219,11 +242,11 @@ const collector = () => {
     const rate = Number(first("FrameRate"));
     const frames = rate > 0 ? Math.round(Number(first("Duration")) / rate) : 0;
     const embedded = leaves.some((leaf) => leaf.name === "InputLUTAsset");
-    streams.set(attribute(leavesOwner, "ObjectID") ?? "", {
+    streams.set(keep(attribute(leavesOwner, "ObjectID") ?? ""), {
       frames: first("IsNumberedStills") === "true" ? frames : undefined,
       // With the asset there, the project has the whole LUT inside it. The flag
       // InputLUTSpecified proves nothing: plain clips have it with no LUT named.
-      lut: embedded ? "" : first("InputLUTFileName"),
+      lut: embedded ? "" : keep(first("InputLUTFileName")),
     });
   };
 
@@ -241,15 +264,16 @@ const collector = () => {
       if (path.length === 1) {
         readers.get(object)?.();
         leaves = [];
+        leavesText = 0;
       }
     },
     keep: (name) => (blobs.has(name) ? BLOB_TEXT : PLAIN_TEXT),
     leaf: (leaf, path) => {
       if (leaf.name === "MZ.BuildVersion.Modified") {
-        build = leaf.text;
+        build = copied(leaf.text);
       }
       if (leaf.name === "ProxyMedia") {
-        proxies.add(attribute(leaf.attributes, "ObjectURef") ?? "");
+        proxies.add(keep(attribute(leaf.attributes, "ObjectURef") ?? ""));
       }
       if (leaf.name === "FormattedTextData" || leaf.name === "CaptionDataTemplateStyle") {
         // A repeated text is stored once and then only named by its hash.
@@ -260,10 +284,15 @@ const collector = () => {
         extra("unread-text", object);
       }
       if (readers.has(object) && path.length > 1) {
-        leaves.push(leaf);
-        if (leaves.length > LEAVES) {
-          throw new UnreadableProject({ reason: "damaged" });
+        leavesText += leaf.attributes.length + leaf.text.length;
+        if (leaves.length === LEAVES || leavesText > OBJECT_TEXT) {
+          throw new UnreadableProject({ reason: "too-large" });
         }
+        leaves.push({
+          ...leaf,
+          attributes: copied(leaf.attributes),
+          text: copied(leaf.text),
+        });
       }
       const known = object === "Media" && mediaPaths.has(leaf.name);
       if (!known && !ownPaths.test(leaf.name) && fullPath.test(leaf.text)) {
@@ -325,12 +354,17 @@ const collector = () => {
 };
 
 /** Everything a .prproj names. Throws UnreadableProject or the read's own error. */
-export const readPremiere = async (file: FileHandle, signal: AbortSignal) => {
+export const readPremiere = async (
+  file: FileHandle,
+  signal: AbortSignal,
+  onRead: (bytes: number) => void,
+) => {
   const { buffer, bytesRead } = await file.read(Buffer.alloc(4), 0, 4, 0);
   const magic = buffer.toString("latin1", 0, bytesRead);
   if (magic.startsWith("PK")) {
     throw new UnreadableProject({ reason: "unsupported" });
   }
+  const source = file.createReadStream({ autoClose: false, start: 0 });
   const contents = collector();
   const text = new TextDecoder();
   let size = 0;
@@ -341,9 +375,9 @@ export const readPremiere = async (file: FileHandle, signal: AbortSignal) => {
         throw new UnreadableProject({ reason: "too-large" });
       }
       contents.write(text.decode(chunk, { stream: true }));
+      onRead(source.bytesRead);
     }
   };
-  const source = file.createReadStream({ autoClose: false, start: 0 });
   await (magic.startsWith("\u{1F}\u{8B}")
     ? pipeline(source, createGunzip(), read, { signal })
     : pipeline(source, read, { signal }));

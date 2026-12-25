@@ -154,6 +154,9 @@ export const cannotSendWords = (reason: CannotSend["reason"]) => {
   if (reason === "empty") {
     return "There are no files in there.";
   }
+  if (reason === "changed") {
+    return "A file changed after we listed it, so nothing was sent. This is the new list.";
+  }
   return reason === "unreadable"
     ? "We couldn't read all of it, or it is still changing. Try again when it's done."
     : refusalWords(reason);

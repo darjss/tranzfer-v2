@@ -55,6 +55,8 @@ const Intents = Layer.effectDiscard(
       CopyLink: ({ key }) => transfers.copyLink(key),
       Download: ({ delivery }) => transfers.download(delivery),
       DropDraft: () => transfers.dropDraft,
+      LocateFile: ({ stored }) => transfers.locateFile(stored),
+      LocateInFolder: () => transfers.locateInFolder,
       PutCardAway: () => cards.putAway,
       Quit: () =>
         Effect.sync(() => {
@@ -63,7 +65,7 @@ const Intents = Layer.effectDiscard(
       Ready: () => shell.push,
       RemoveDestination: ({ path }) => cards.removeDestination(path),
       Reveal: ({ key }) => transfers.reveal(key),
-      Send: ({ people, retentionDays }) => transfers.send(people, retentionDays),
+      Send: transfers.send,
       SetStartAtLogin: ({ enabled }) =>
         Effect.gen(function* changeStartAtLogin() {
           yield* setStartAtLogin(enabled);
@@ -72,6 +74,7 @@ const Intents = Layer.effectDiscard(
       SignIn: () => account.signIn,
       SignOut: () => account.signOut,
       StopCard: () => cards.stop,
+      UseCandidate: ({ path, stored }) => transfers.useCandidate(stored, path),
     });
     ipcMain.on(INTENT, (event, message) => {
       const intent = isOurs(event.senderFrame) ? decodeIntent(message) : Option.none();
