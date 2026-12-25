@@ -160,7 +160,7 @@ export const stateWords = (job: Job) => {
     Checking: () => `Checking that the files haven't changed. ${amount} already uploaded.`,
     Comparing: ({ checked, size }) =>
       `This looks already uploaded. Checking every byte to be sure: ${bytes(checked)} of ${bytes(size)}.`,
-    Copying: () => `Already uploaded, so we don't send it again. ${amount} ready.`,
+    Copying: () => `Storage is copying what it already has. ${amount} ready.`,
     Done: () => `Sent · ${files(job.fileCount)} · ${bytes(job.bytes)}`,
     Finishing: () => "Every byte is uploaded. Finishing up on our end.",
     Moving: ({ bytesPerSecond, inFlight }) =>
