@@ -98,8 +98,9 @@ export const NewDelivery = Schema.Struct({
   ),
   retentionDays: RetentionDays,
   /**
-   * The caller's own expired delivery this one replaces. Its link then serves
-   * this delivery, and its note carries over.
+   * The caller's own delivery this one replaces: a live one gets a new version,
+   * an expired one comes back. Its link moves here once every file is in, and
+   * its note carries over.
    */
   revives: Schema.optional(DeliveryId),
   title: DeliveryTitle,
@@ -157,6 +158,9 @@ export const DeliveryRecipient = Schema.Struct({
   /** The connection it was sent through. */
   id: ConnectionId,
   name: Schema.String,
+  /** The newest version they have all of: this one or one before it. */
+  receivedVersion: Schema.NullOr(Schema.Int),
+  /** About this version only. */
   status: RecipientStatus,
 });
 export type DeliveryRecipient = typeof DeliveryRecipient.Type;
@@ -195,14 +199,29 @@ export const Delivery = Schema.Struct({
   note: Schema.String,
   /** How many times the link showed its files. Download clicks and refused loads don't count. */
   openCount: Schema.Int,
+  /**
+   * The version before this one. The link serves it until this one is ready.
+   * Then it is kept for a day, so downloads under way can finish.
+   */
+  previous: Schema.NullOr(
+    Schema.Struct({
+      expiresAt: Schema.NullOr(Schema.DateFromString),
+      id: DeliveryId,
+      status: DeliveryStatus,
+    }),
+  ),
   /** The people it was sent to by name. Empty when it is only a link. */
   recipients: Schema.Array(DeliveryRecipient),
+  /** The next version: uploading (`open`), or already behind the link. */
+  replacement: Schema.NullOr(Schema.Struct({ id: DeliveryId, status: DeliveryStatus })),
   retentionDays: RetentionDays,
   status: DeliveryStatus,
   title: Schema.String,
   transfers: Schema.Array(Transfer),
   /** Null for a delivery the owner sent. */
   uploader: Schema.NullOr(DeliveryUploader),
+  /** 1 for the first delivery behind its link, then one more for each that takes it over. */
+  version: Schema.Int,
 });
 export type Delivery = typeof Delivery.Type;
 
@@ -223,7 +242,23 @@ export const SentFile = Schema.Struct({
 });
 export type SentFile = typeof SentFile.Type;
 
-/** `revives` names a delivery that isn't the caller's, hasn't expired or was already revived. */
+/**
+ * What a version holds next to the one before it, by path. A file in none of
+ * these lists has the same bytes in both. A renamed file is one added and one
+ * removed.
+ */
+export const VersionChanges = Schema.Struct({
+  added: Schema.Array(Schema.String),
+  /** Includes a file whose bytes couldn't be compared. */
+  changed: Schema.Array(Schema.String),
+  removed: Schema.Array(Schema.String),
+});
+export type VersionChanges = typeof VersionChanges.Type;
+
+/**
+ * `revives` names a delivery that isn't the caller's, never finished, was
+ * cancelled, or already has a newer version ready or on its way.
+ */
 export class DeliveryNotRevivable extends Schema.TaggedError<
   DeliveryNotRevivable,
   { readonly brand: unique symbol }

@@ -8,9 +8,12 @@ import type {
   SignedUrl,
   TransferId,
   UserId,
+  VersionChanges,
 } from "@tranzfer/contracts";
 import { Database, dieOnDatabaseError, schema } from "@tranzfer/db";
-import { and, desc, eq, exists, gt, isNotNull, isNull, or, sql } from "drizzle-orm";
+import { and, desc, eq, exists, gt, isNotNull, isNull, not, or, sql } from "drizzle-orm";
+import type { SQL } from "drizzle-orm";
+import { alias } from "drizzle-orm/sqlite-core";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as Duration from "effect/Duration";
@@ -19,6 +22,7 @@ import * as Layer from "effect/Layer";
 
 import { UPLOAD_WINDOW } from "./deliveries";
 import { RateLimiter } from "./rate-limiter";
+import { changesSince } from "./revivals";
 import { downloadTtl, Storage } from "./storage";
 
 // A delivery can't live longer than its upload window plus the longest
@@ -40,13 +44,21 @@ const LONGEST_LIFE = Duration.sum(
 export class Inbox extends Context.Service<
   Inbox,
   {
-    /** Up to `maxInbox` live deliveries, newest first. Desktop clients poll this. */
+    /**
+     * Up to `maxInbox` live deliveries, newest first. Desktop clients poll
+     * this. Of a delivery's versions it names one: the newest that is ready.
+     */
     readonly list: (userId: UserId) => Effect.Effect<readonly InboxDelivery[]>;
     /** The files of one ready, unexpired delivery. */
     readonly files: (
       userId: UserId,
       deliveryId: DeliveryId,
     ) => Effect.Effect<readonly InboxFile[], DeliveryNotFound>;
+    /** What a ready, unexpired delivery changed against the version before it. */
+    readonly changes: (
+      userId: UserId,
+      deliveryId: DeliveryId,
+    ) => Effect.Effect<VersionChanges | null, DeliveryNotFound>;
     /** A fresh download URL for one file of a ready, unexpired delivery. */
     readonly sign: (
       userId: UserId,
@@ -100,42 +112,82 @@ export class Inbox extends Context.Service<
             ),
           );
 
+      // Another version of the delivery that names this user too.
+      const version = alias(delivery, "version");
+      const versionRecipient = alias(deliveryRecipient, "version_recipient");
+      const hasVersion = (userId: UserId, where: SQL | undefined) =>
+        exists(
+          db
+            .select({ one: sql`1` })
+            .from(version)
+            .innerJoin(
+              versionRecipient,
+              and(
+                eq(versionRecipient.deliveryId, version.id),
+                eq(versionRecipient.recipientId, userId),
+              ),
+            )
+            .where(and(eq(version.status, "ready"), where)),
+        );
+
+      const readable = Effect.fnUntraced(function* readable(
+        userId: UserId,
+        deliveryId: DeliveryId,
+      ) {
+        const now = yield* Clock.currentTimeMillis;
+        const found = yield* db
+          .select({
+            etag: transfer.etag,
+            id: transfer.id,
+            path: transfer.path,
+            revives: delivery.revives,
+            savedAt: recipientDownload.savedAt,
+            size: transfer.size,
+          })
+          .from(deliveryRecipient)
+          .innerJoin(connection, eq(connection.id, deliveryRecipient.connectionId))
+          .innerJoin(delivery, eq(delivery.id, deliveryRecipient.deliveryId))
+          .innerJoin(transfer, eq(transfer.deliveryId, delivery.id))
+          .leftJoin(
+            recipientDownload,
+            and(
+              eq(recipientDownload.transferId, transfer.id),
+              eq(recipientDownload.recipientId, userId),
+            ),
+          )
+          .where(
+            and(
+              eq(deliveryRecipient.deliveryId, deliveryId),
+              eq(deliveryRecipient.recipientId, userId),
+              eq(connection.status, "accepted"),
+              isLive(now),
+            ),
+          )
+          .orderBy(transfer.path);
+        // A delivery always has a file, so none means no access.
+        return found.length === 0 ? yield* new DeliveryNotFound() : found;
+      });
+
       return Inbox.of({
+        changes: Effect.fn("Inbox.changes")(function* changes(
+          userId: UserId,
+          deliveryId: DeliveryId,
+        ) {
+          yield* Effect.annotateCurrentSpan("delivery.id", deliveryId);
+          const files = yield* readable(userId, deliveryId);
+          return yield* changesSince(db, files[0]?.revives ?? null, files);
+        }, dieOnDatabaseError),
+
         files: Effect.fn("Inbox.files")(function* files(userId: UserId, deliveryId: DeliveryId) {
           yield* Effect.annotateCurrentSpan("delivery.id", deliveryId);
-          const now = yield* Clock.currentTimeMillis;
-          const found = yield* db
-            .select({
-              id: transfer.id,
-              path: transfer.path,
-              savedAt: recipientDownload.savedAt,
-              size: transfer.size,
-            })
-            .from(deliveryRecipient)
-            .innerJoin(connection, eq(connection.id, deliveryRecipient.connectionId))
-            .innerJoin(delivery, eq(delivery.id, deliveryRecipient.deliveryId))
-            .innerJoin(transfer, eq(transfer.deliveryId, delivery.id))
-            .leftJoin(
-              recipientDownload,
-              and(
-                eq(recipientDownload.transferId, transfer.id),
-                eq(recipientDownload.recipientId, userId),
-              ),
-            )
-            .where(
-              and(
-                eq(deliveryRecipient.deliveryId, deliveryId),
-                eq(deliveryRecipient.recipientId, userId),
-                eq(connection.status, "accepted"),
-                isLive(now),
-              ),
-            )
-            .orderBy(transfer.path);
-          // A delivery always has a file, so none means no access.
-          if (found.length === 0) {
-            return yield* new DeliveryNotFound();
-          }
-          return found.map(({ savedAt, ...file }) => ({ ...file, saved: savedAt !== null }));
+          const found = yield* readable(userId, deliveryId);
+          return found.map(({ etag, id, path, savedAt, size }) => ({
+            etag,
+            id,
+            path,
+            saved: savedAt !== null,
+            size,
+          }));
         }, dieOnDatabaseError),
 
         hide: Effect.fn("Inbox.hide")(function* hide(userId: UserId, deliveryId: DeliveryId) {
@@ -166,6 +218,7 @@ export class Inbox extends Context.Service<
               status: delivery.status,
               title: delivery.title,
               totalBytes: deliveryRecipient.totalBytes,
+              version: delivery.version,
             })
             .from(deliveryRecipient)
             .innerJoin(connection, eq(connection.id, deliveryRecipient.connectionId))
@@ -177,7 +230,19 @@ export class Inbox extends Context.Service<
                 gt(deliveryRecipient.createdAt, new Date(now - Duration.toMillis(LONGEST_LIFE))),
                 isNull(deliveryRecipient.hiddenAt),
                 eq(connection.status, "accepted"),
-                or(eq(delivery.status, "open"), isLive(now)),
+                or(
+                  // On its way, unless they can still get the version before it.
+                  and(
+                    eq(delivery.status, "open"),
+                    not(
+                      hasVersion(
+                        userId,
+                        and(eq(version.id, delivery.revives), gt(version.expiresAt, new Date(now))),
+                      ),
+                    ),
+                  ),
+                  and(isLive(now), not(hasVersion(userId, eq(version.revives, delivery.id)))),
+                ),
               ),
             )
             .orderBy(desc(deliveryRecipient.createdAt))

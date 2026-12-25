@@ -1827,7 +1827,13 @@ layer(emailsLayer)("Inbox", (it) => {
       });
       const [one, two] = firstTwo(created.transfers);
       expect(created.recipients).toEqual([
-        { email: "rae@test", id: rowId, name: "Rae", status: "notOpened" },
+        {
+          email: "rae@test",
+          id: rowId,
+          name: "Rae",
+          receivedVersion: null,
+          status: "notOpened",
+        },
       ]);
       // Space is counted once, against the sender.
       expect(yield* deliveries.activeBytes(sam)).toBe(12);
@@ -1864,8 +1870,8 @@ layer(emailsLayer)("Inbox", (it) => {
       const ready = yield* deliveries.setPassword(sam, created.id, "right one");
       yield* TestClock.adjust("1 hour");
       expect(yield* inbox.files(rae, created.id)).toEqual([
-        { id: one.id, path: "a/one.mov", saved: false, size: 7 },
-        { id: two.id, path: "two.mov", saved: false, size: 5 },
+        { etag: "m", id: one.id, path: "a/one.mov", saved: false, size: 7 },
+        { etag: "m", id: two.id, path: "two.mov", saved: false, size: 5 },
       ]);
       const signedUrl = yield* inbox.sign(rae, one.id);
       expect(signedUrl.url).toBe(`memory://get/${one.objectKey}`);
@@ -1933,7 +1939,12 @@ layer(emailsLayer)("Inbox", (it) => {
       });
       yield* upload(sid, linked);
       const links = yield* SharedLinks;
-      yield* links.report(LinkToken.make(linked.link.slice("/d/".length)), "three.mov", "saved");
+      yield* links.report(
+        LinkToken.make(linked.link.slice("/d/".length)),
+        linked.id,
+        "three.mov",
+        "saved",
+      );
       const viaLink = yield* deliveries.owned(sid, linked.id);
       expect(viaLink.download?.filesSaved).toBe(1);
       expect(viaLink.recipients.map(({ status }) => status)).toEqual(["notOpened", "notOpened"]);
@@ -2098,6 +2109,223 @@ layer(emailsLayer)("Inbox", (it) => {
         [{ name: "Quiet", status: "disconnected" }],
         expect.any(RecipientNotConnected),
       ]);
+    }),
+  );
+
+  // How versions can go wrong: the link serves half of the new one, a cancelled
+  // or abandoned one takes the old one with it, two of them fight over the link,
+  // "Received" carries over, or the inbox lists both.
+  const tokenOf = (delivery: Delivery) => LinkToken.make(delivery.link.slice("/d/".length));
+
+  it.effect("a new version takes the link and the inbox entry once its last file is in", () =>
+    Effect.gen(function* scenario() {
+      yield* TestClock.setTime(Date.now());
+      const deliveries = yield* Deliveries;
+      const inbox = yield* Inbox;
+      const links = yield* SharedLinks;
+      const transfers = yield* Transfers;
+      const vera = yield* addUser("vera", "Vera");
+      const walt = yield* addUser("walt", "Walt");
+      const recipients = [yield* connect(vera, walt)];
+      const old = yield* deliveries.create(vera, {
+        ...newDelivery([newFile("gone.mov", 4), newFile("kept.mov", 7), newFile("two.mov", 5)]),
+        recipients,
+      });
+      // The bytes "one": as a plain upload stores them, then as a copy does.
+      const [uploaded, copied] = [
+        '"f97c5d29941bfb1b2fdab0874906ab82"',
+        '"f9b4018028d097c99d5827f9fd8a6557-1"',
+      ];
+      for (const file of old.transfers) {
+        storage.objects.set(file.objectKey, { etag: uploaded, size: file.size });
+        yield* transfers.finalize(vera, file.id);
+      }
+      yield* Effect.forEach(old.transfers, ({ id }) => inbox.report(walt, id, "saved"));
+      const token = tokenOf(old);
+      yield* links.open(token, undefined, true);
+      const input = {
+        ...newDelivery([newFile("kept.mov", 7), newFile("new.mov", 6), newFile("two.mov", 5)]),
+        recipients,
+        revives: old.id,
+      };
+      const next = yield* deliveries.create(vera, input);
+      expect(next).toMatchObject({
+        link: old.link,
+        openCount: 0,
+        previous: { id: old.id, status: "ready" },
+        recipients: [{ receivedVersion: 1, status: "notOpened" }],
+        version: 2,
+      });
+      expect((yield* deliveries.create(vera, input)).id).toBe(next.id);
+
+      const etags = [copied, uploaded, '"00000000000000000000000000000000"'];
+      const listed = Effect.map(inbox.list(walt), (list) =>
+        list.map(({ id, version }) => ({ id, version })),
+      );
+      for (const [index, file] of next.transfers.entries()) {
+        // Everything but the last file is in, and nobody sees any of it.
+        const shared = yield* links.open(token);
+        expect({ changes: shared.changes, id: shared.deliveryId }).toEqual({
+          changes: null,
+          id: old.id,
+        });
+        expect(shared.files.map(({ url }) => url)).toEqual(
+          old.transfers.map(({ objectKey }) => `memory://get/${objectKey}`),
+        );
+        expect(yield* listed).toEqual([{ id: old.id, version: 1 }]);
+        storage.objects.set(file.objectKey, { etag: etags[index] ?? "", size: file.size });
+        yield* transfers.finalize(vera, file.id);
+      }
+      // A finalize that answers twice doesn't trade the links back.
+      yield* transfers.finalize(vera, first(next.transfers.slice(-1)).id);
+
+      const changes = { added: ["new.mov"], changed: ["two.mov"], removed: ["gone.mov"] };
+      const shared = yield* links.open(token);
+      expect(shared).toMatchObject({ changes, deliveryId: next.id, version: 2 });
+      expect(yield* listed).toEqual([{ id: next.id, version: 2 }]);
+      expect(yield* inbox.changes(walt, next.id)).toEqual(changes);
+      expect((yield* deliveries.list(vera)).map(({ id }) => id)).toEqual([next.id]);
+      expect(tokenOf(yield* deliveries.owned(vera, old.id))).not.toBe(token);
+
+      // Version 1 keeps serving whoever is in the middle of it, for a day.
+      const now = yield* Effect.clockWith((clock) => clock.currentTimeMillis);
+      expect((yield* deliveries.owned(vera, old.id)).expiresAt).toEqual(
+        new Date(now + 24 * 60 * 60 * 1000),
+      );
+      yield* inbox.sign(walt, first(old.transfers).id);
+      expect(yield* deliveries.activeBytes(vera)).toBe(16 + 18);
+
+      // What someone reports for version 1 is not a word about version 2.
+      yield* links.report(token, old.id, "kept.mov", "saved");
+      yield* inbox.report(walt, first(next.transfers).id, "saved");
+      expect(yield* deliveries.owned(vera, next.id)).toMatchObject({
+        download: null,
+        recipients: [{ receivedVersion: 1, status: "downloading" }],
+      });
+      yield* Effect.forEach(next.transfers, ({ id }) => inbox.report(walt, id, "saved"));
+      expect((yield* deliveries.owned(vera, next.id)).recipients).toMatchObject([
+        { receivedVersion: 2, status: "received" },
+      ]);
+
+      yield* TestClock.adjust("25 hours");
+      yield* purgeEnded;
+      expect(old.transfers.some(({ objectKey }) => storage.objects.has(objectKey))).toBe(false);
+      expect(next.transfers.every(({ objectKey }) => storage.objects.has(objectKey))).toBe(true);
+      expect(yield* deliveries.activeBytes(vera)).toBe(18);
+      // What changed is still known once version 1's files are gone.
+      expect((yield* links.open(token)).changes).toEqual(changes);
+    }),
+  );
+
+  it.effect("one new version at a time, and one that never finishes changes nothing", () =>
+    Effect.gen(function* scenario() {
+      yield* TestClock.setTime(Date.now());
+      const deliveries = yield* Deliveries;
+      const inbox = yield* Inbox;
+      const links = yield* SharedLinks;
+      const xena = yield* addUser("xena", "Xena");
+      const yan = yield* addUser("yan", "Yan");
+      const recipients = [yield* connect(xena, yan)];
+      const old = yield* deliveries.create(xena, {
+        ...newDelivery([newFile("a.mov", 3)]),
+        recipients,
+      });
+      yield* upload(xena, old);
+      const token = tokenOf(old);
+      const serving = Effect.map(links.open(token), ({ deliveryId }) => deliveryId);
+      const listed = Effect.map(inbox.list(yan), (list) => list.map(({ id }) => id));
+      const replace = Effect.suspend(() =>
+        deliveries.create(xena, {
+          ...newDelivery([newFile("a.mov", 4), newFile("b.mov", 5)]),
+          recipients,
+          revives: old.id,
+        }),
+      );
+      const raced = yield* Effect.all([Effect.result(replace), Effect.result(replace)], {
+        concurrency: "unbounded",
+      });
+      const landed = raced.filter(Result.isSuccess);
+      expect(landed).toHaveLength(1);
+      expect((yield* Effect.flip(replace))._tag).toBe("DeliveryNotRevivable");
+
+      // Cancelled half way: the old one never noticed, and can be replaced again.
+      const dropped = first(landed).success;
+      const half = first(dropped.transfers);
+      storage.objects.set(half.objectKey, { etag: "m", size: half.size });
+      yield* Transfers.use((transfers) => transfers.finalize(xena, half.id));
+      yield* deliveries.cancel(xena, dropped.id);
+      expect(yield* serving).toBe(old.id);
+      expect(yield* listed).toEqual([old.id]);
+      expect((yield* deliveries.owned(xena, old.id)).replacement).toBeNull();
+
+      // Left alone for a week: the link expires as version 1 would have, says
+      // "still uploading" while there is hope, and can then be brought back.
+      const left = yield* replace;
+      yield* TestClock.adjust("4 days");
+      expect((yield* Effect.flip(links.open(token)))._tag).toBe("LinkNotReady");
+      expect(yield* listed).toEqual([left.id]);
+      yield* TestClock.adjust("4 days");
+      yield* purgeEnded;
+      expect((yield* Effect.flip(links.open(token)))._tag).toBe("LinkExpired");
+      const back = yield* replace;
+      yield* upload(xena, back);
+      expect(yield* serving).toBe(back.id);
+      expect(back.version).toBe(2);
+    }),
+  );
+
+  it.effect("cancelling either version does what it says to the link", () =>
+    Effect.gen(function* scenario() {
+      yield* TestClock.setTime(Date.now());
+      const deliveries = yield* Deliveries;
+      const links = yield* SharedLinks;
+      const zed = yield* addUser("zed");
+      const abe = yield* addUser("abe");
+      const replace = (revives: DeliveryId) =>
+        deliveries.create(zed, { ...newDelivery([newFile("a.mov", 3)]), revives });
+      const old = yield* readyDelivery(zed, [3]);
+      const token = tokenOf(old);
+
+      // The old one is called back at once; the new one still arrives there.
+      const second = yield* replace(old.id);
+      yield* deliveries.cancel(zed, old.id);
+      expect((yield* Effect.flip(links.open(token)))._tag).toBe("LinkNotFound");
+      yield* upload(zed, second);
+      expect((yield* links.open(token)).deliveryId).toBe(second.id);
+
+      // While it uploads, a password is for the link it will take over.
+      const third = yield* replace(second.id);
+      yield* deliveries.setPassword(zed, third.id, "correct horse");
+      expect((yield* Effect.flip(links.open(token)))._tag).toBe("LinkLocked");
+      expect((yield* deliveries.owned(zed, second.id)).hasPassword).toBe(true);
+      yield* upload(zed, third);
+      expect((yield* Effect.flip(links.open(token)))._tag).toBe("LinkLocked");
+      for (const [who, id] of [
+        [zed, second.id],
+        [abe, third.id],
+      ] as const) {
+        expect(yield* Effect.flip(deliveries.setPassword(who, id, null))).toBeInstanceOf(
+          DeliveryNotFound,
+        );
+      }
+      expect((yield* deliveries.setPassword(zed, third.id, null)).version).toBe(3);
+
+      // Deleting the version before it early frees its space and touches nothing else.
+      const fourth = yield* replace(third.id);
+      yield* upload(zed, fourth);
+      yield* deliveries.cancel(zed, third.id);
+      expect((yield* links.open(token)).deliveryId).toBe(fourth.id);
+
+      // Cancelling the current one takes the version still in its last day along.
+      const fifth = yield* replace(fourth.id);
+      yield* upload(zed, fifth);
+      yield* deliveries.cancel(zed, fifth.id);
+      expect((yield* Effect.flip(links.open(token)))._tag).toBe("LinkNotFound");
+      expect((yield* deliveries.owned(zed, fourth.id)).status).toBe("cancelled");
+      const keys = [...fourth.transfers, ...fifth.transfers].map(({ objectKey }) => objectKey);
+      expect(keys.some((key) => storage.objects.has(key))).toBe(false);
+      expect((yield* Effect.flip(replace(fourth.id)))._tag).toBe("DeliveryNotRevivable");
+      expect(yield* deliveries.activeBytes(zed)).toBe(0);
     }),
   );
 });
@@ -2401,14 +2629,14 @@ layer(Asks.layer.pipe(Layer.provideMerge(emailsLayer)))("Dead links", (it) => {
           openCount: 0,
           status: "open",
         });
-        // The retry a dropped response causes returns it, and the old row is gone.
+        // The retry a dropped response causes returns it.
         expect((yield* deliveries.create(gus, input)).id).toBe(back.id);
-        expect((yield* deliveries.list(gus)).map(({ id }) => id)).toEqual([back.id]);
-        expect((yield* deliveries.owned(gus, old.id)).link).not.toBe(old.link);
         expect((yield* Effect.flip(links.open(token, unlock)))._tag).toBe("LinkNotReady");
         expect((yield* Effect.flip(ask(token, { unlock })))._tag).toBe("LinkNotExpired");
 
         yield* finish(gus, back);
+        expect((yield* deliveries.list(gus)).map(({ id }) => id)).toEqual([back.id]);
+        expect((yield* deliveries.owned(gus, old.id)).link).not.toBe(old.link);
         const keys = back.transfers.map((file) => file.objectKey);
         yield* purgeEnded;
         expect(keys.every((key) => storage.objects.has(key))).toBe(true);
@@ -2434,7 +2662,7 @@ layer(Asks.layer.pipe(Layer.provideMerge(emailsLayer)))("Dead links", (it) => {
       }),
   );
 
-  it.effect("only its sender revives an expired delivery, once, inside the plan", () =>
+  it.effect("only its sender replaces a finished delivery, inside the plan", () =>
     Effect.gen(function* scenario() {
       yield* TestClock.setTime(Date.now());
       const hal = yield* addUser("hal");
@@ -2447,7 +2675,8 @@ layer(Asks.layer.pipe(Layer.provideMerge(emailsLayer)))("Dead links", (it) => {
       const cancelled = yield* readyDelivery(hal, [3]);
       yield* deliveries.cancel(hal, cancelled.id);
       const refused = "DeliveryNotRevivable";
-      expect((yield* Effect.flip(revive(hal, old.id)))._tag).toBe(refused);
+      const open = yield* deliveries.create(hal, newDelivery([newFile("x", 1)]));
+      expect((yield* Effect.flip(revive(hal, open.id)))._tag).toBe(refused);
       yield* TestClock.adjust("4 days");
       expect((yield* Effect.flip(revive(hal, cancelled.id)))._tag).toBe(refused);
       expect((yield* Effect.flip(revive(ivy, old.id)))._tag).toBe(refused);
@@ -2477,7 +2706,8 @@ layer(Asks.layer.pipe(Layer.provideMerge(emailsLayer)))("Dead links", (it) => {
       });
       expect(raced.map((result) => result._tag).toSorted()).toEqual(["Failure", "Success"]);
       expect((yield* Effect.flip(revive))._tag).toBe("DeliveryNotRevivable");
-      expect((yield* deliveries.list(moe)).map(({ link }) => link)).toEqual([old.link]);
+      const open = (yield* deliveries.list(moe)).filter(({ status }) => status === "open");
+      expect(open.map(({ link }) => link)).toEqual([old.link]);
     }),
   );
 
@@ -2518,13 +2748,15 @@ layer(Asks.layer.pipe(Layer.provideMerge(emailsLayer)))("Dead links", (it) => {
       expect(mailed[0]?.text).toContain(`https://app.test${back.link}`);
       expect(mailed[0]?.text).not.toContain("jan@test");
       expect(yield* addresses(back.id)).toEqual([null, null]);
-      expect(yield* addresses(dropped.id)).toEqual([null]);
+      // A cancelled revival leaves the request as it was, for the next one.
+      expect(yield* addresses(dropped.id)).toEqual(["kim@example.com"]);
       expect(yield* addresses(waiting.id)).toEqual(["kim@example.com"]);
       expect(yield* emails.sendBack).toBe(0);
 
       // Nobody brought this one back.
       yield* TestClock.adjust("31 days");
       yield* emails.sendBack;
+      expect(yield* addresses(dropped.id)).toEqual([null]);
       expect(yield* addresses(waiting.id)).toEqual([null]);
       expect(mailed).toHaveLength(1);
     }),

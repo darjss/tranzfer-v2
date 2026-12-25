@@ -116,6 +116,8 @@ export const ApiHandlers = Api.toLayer(
         Effect.flatMap(sender, (id) => emails.deliveryEmails(id, deliveryId)),
       ListFileRequests: () => Effect.flatMap(sender, requests.list),
       ListInbox: () => Effect.flatMap(sender, inbox.list),
+      ListInboxChanges: ({ deliveryId }) =>
+        Effect.flatMap(sender, (id) => inbox.changes(id, deliveryId)),
       ListInboxFiles: ({ deliveryId }) =>
         Effect.flatMap(sender, (id) => inbox.files(id, deliveryId)),
       ListSentFiles: ({ deliveryId }) =>
@@ -128,7 +130,8 @@ export const ApiHandlers = Api.toLayer(
       RedeemCode: ({ code }) => Effect.flatMap(sender, (id) => userPlans.redeem(id, code)),
       RemoveConnection: ({ connectionId }) =>
         Effect.flatMap(sender, (id) => connections.remove(id, connectionId)),
-      ReportDownload: ({ event, path, token, unlock }) => links.report(token, path, event, unlock),
+      ReportDownload: ({ deliveryId, event, path, token, unlock }) =>
+        links.report(token, deliveryId, path, event, unlock),
       ReportInboxDownload: ({ event, transferId }) =>
         Effect.flatMap(sender, (id) => inbox.report(id, transferId, event)),
       RequestUploads: ({ deliveryIds, token }, { headers }) =>

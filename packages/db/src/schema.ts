@@ -192,11 +192,15 @@ export const delivery = sqliteTable(
     // Set when the sender clears an ended delivery off the dashboard. The row
     // stays so the sweeper still purges it and its link still reads as ended.
     clearedAt: integer("cleared_at", { mode: "timestamp_ms" }),
-    // The expired delivery whose link this one took over. Unique, so a link is
-    // revived once per expiry even when two tabs try.
+    // The delivery whose link this one takes over once it is ready, whether that
+    // one is live (a new version) or expired (brought back). Unique, so only one
+    // can be on its way. One that ends before it is ready goes back to null.
+    // Rules in apps/api/src/revivals.ts.
     revives: text("revives")
       .$type<DeliveryId>()
       .references((): AnySQLiteColumn => delivery.id),
+    // Counts what the link has served: 1, then one more for each takeover.
+    version: integer("version").default(1).notNull(),
     ...timestamps,
   },
   (table) => [

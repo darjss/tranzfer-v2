@@ -1,32 +1,56 @@
 import { Delivery } from "@tranzfer/contracts";
-import type { DeliveryDownload, DeliveryId, RecipientStatus } from "@tranzfer/contracts";
+import type {
+  DeliveryDownload,
+  DeliveryId,
+  DeliveryStatus,
+  RecipientStatus,
+} from "@tranzfer/contracts";
 import { schema } from "@tranzfer/db";
 import type { Database } from "@tranzfer/db";
-import { count, inArray, max, min } from "drizzle-orm";
+import { count, inArray, max, min, sql } from "drizzle-orm";
 import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 
 import type { LinkTokens } from "./link-tokens";
+import { lineage } from "./revivals";
 
 // How `Deliveries` reads a delivery back for its sender: the row, its link, the
-// people it names, who asked for it again and what was reported downloaded.
+// people it names, the versions around it, who asked for it again and what was
+// reported downloaded.
 
 type Db = Database["Service"]["db"];
 
 export const isExpired = (expiresAt: Date | null, now: number) =>
   expiresAt !== null && expiresAt.getTime() <= now;
 
+const statusAt = (
+  row: { readonly expiresAt: Date | null; readonly status: "cancelled" | "open" | "ready" },
+  now: number,
+): DeliveryStatus =>
+  row.status === "ready" && isExpired(row.expiresAt, now) ? "expired" : row.status;
+
 /** What `toView` needs beside the delivery's own row. */
 export const deliveryParts = {
   asks: { orderBy: { id: "desc" }, where: { dismissedAt: { isNull: true } } },
   link: true,
+  previous: { columns: { expiresAt: true, id: true, status: true }, with: { link: true } },
   recipients: {
+    extras: {
+      receivedVersion: (named: typeof schema.deliveryRecipient) => sql<number | null>`(
+        select max(${schema.delivery.version}) from ${schema.deliveryRecipient}
+        join ${schema.delivery} on ${schema.delivery.id} = ${schema.deliveryRecipient.deliveryId}
+        where ${schema.deliveryRecipient.recipientId} = ${named.recipientId}
+          and ${schema.deliveryRecipient.filesSaved} >= ${schema.deliveryRecipient.fileCount}
+          and ${schema.deliveryRecipient.deliveryId} in ${lineage(named.deliveryId)}
+      )`,
+    },
     orderBy: { connectionId: "asc" },
     with: {
       connection: { columns: { status: true } },
       recipient: { columns: { email: true, name: true } },
     },
   },
+  replacement: { columns: { expiresAt: true, id: true, status: true } },
   transfers: { orderBy: { path: "asc" } },
 } as const;
 
@@ -90,7 +114,9 @@ export const toView = Effect.fn("Deliveries.toView")(function* toView(
     return yield* Effect.die(new Error(`Delivery ${row.id} has no link`));
   }
   const now = yield* Clock.currentTimeMillis;
-  const status = row.status === "ready" && isExpired(row.expiresAt, now) ? "expired" : row.status;
+  const status = statusAt(row, now);
+  // Until it is ready, a replacement's link is the one it will take over.
+  const link = row.status === "open" ? (row.previous?.link ?? row.link) : row.link;
   return Delivery.make({
     // A cancel ends the link for good, so nothing is left to ask for.
     asks: (status === "expired" ? row.asks : []).map((ask) => ({
@@ -103,18 +129,31 @@ export const toView = Effect.fn("Deliveries.toView")(function* toView(
     createdAt: row.createdAt,
     download,
     expiresAt: row.expiresAt,
-    hasPassword: row.link.passwordHash !== null,
+    hasPassword: link.passwordHash !== null,
     id: row.id,
     lastOpenedAt: row.link.lastOpenedAt,
-    link: `/d/${yield* tokens.issue(row.link.id)}`,
+    link: `/d/${yield* tokens.issue(link.id)}`,
     note: row.note,
     openCount: row.link.openCount,
+    previous:
+      row.previous === null
+        ? null
+        : {
+            expiresAt: row.previous.expiresAt,
+            id: row.previous.id,
+            status: statusAt(row.previous, now),
+          },
     recipients: row.recipients.map((named) => ({
       email: named.recipient.email,
       id: named.connectionId,
       name: named.recipient.name,
+      receivedVersion: named.receivedVersion,
       status: recipientStatus(named),
     })),
+    replacement:
+      row.replacement === null
+        ? null
+        : { id: row.replacement.id, status: statusAt(row.replacement, now) },
     retentionDays: row.retentionDays,
     status,
     title: row.title,
@@ -127,5 +166,6 @@ export const toView = Effect.fn("Deliveries.toView")(function* toView(
     })),
     uploader:
       row.uploaderName === null ? null : { email: row.uploaderEmail, name: row.uploaderName },
+    version: row.version,
   });
 });

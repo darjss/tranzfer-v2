@@ -48,6 +48,7 @@ import { Analytics } from "./analytics";
 import { Deliveries, isLive, UPLOAD_WINDOW } from "./deliveries";
 import { Plans } from "./plans";
 import { RateLimiter } from "./rate-limiter";
+import { takeOver } from "./revivals";
 import { Storage } from "./storage";
 import type { StoredObject } from "./storage";
 
@@ -106,7 +107,7 @@ export class Transfers extends Context.Service<
     Transfers,
     Effect.gen(function* makeTransfers() {
       const analytics = yield* Analytics;
-      const { db } = yield* Database;
+      const { batch, db } = yield* Database;
       const deliveries = yield* Deliveries;
       const plans = yield* Plans;
       const limiter = yield* RateLimiter;
@@ -281,43 +282,47 @@ export class Transfers extends Context.Service<
 
       /**
        * Flips open deliveries whose every transfer is complete to ready, with
-       * expiry counted from now. One conditional statement, so it is safe to run
-       * after every finalize and on every sweep: that is what recovers a
-       * delivery whose finalize died between the two writes.
+       * expiry counted from now, and hands each the link of the delivery it
+       * replaces. One conditional batch, so it is safe to run after every
+       * finalize and on every sweep: that is what recovers a delivery whose
+       * finalize died between the two writes. Returns how many it flipped.
        */
-      const markReady = (deliveryId?: DeliveryId) =>
-        Effect.flatMap(Clock.currentTimeMillis, (now) =>
+      const markReady = Effect.fnUntraced(function* markReady(deliveryId?: DeliveryId) {
+        const now = yield* Clock.currentTimeMillis;
+        const finishing = and(
+          deliveryId === undefined ? undefined : eq(schema.delivery.id, deliveryId),
+          eq(schema.delivery.status, "open"),
+          exists(
+            db
+              .select({ one: sql`1` })
+              .from(schema.transfer)
+              .where(eq(schema.transfer.deliveryId, schema.delivery.id)),
+          ),
+          notExists(
+            db
+              .select({ one: sql`1` })
+              .from(schema.transfer)
+              .where(
+                and(
+                  eq(schema.transfer.deliveryId, schema.delivery.id),
+                  ne(schema.transfer.state, "complete"),
+                ),
+              ),
+          ),
+        );
+        const answers = yield* batch([
+          ...takeOver(db, finishing, now),
           db
             .update(schema.delivery)
             .set({
               expiresAt: sql`${now} + ${schema.delivery.retentionDays} * ${DAY_MS}`,
               status: "ready",
             })
-            .where(
-              and(
-                deliveryId === undefined ? undefined : eq(schema.delivery.id, deliveryId),
-                eq(schema.delivery.status, "open"),
-                exists(
-                  db
-                    .select({ one: sql`1` })
-                    .from(schema.transfer)
-                    .where(eq(schema.transfer.deliveryId, schema.delivery.id)),
-                ),
-                notExists(
-                  db
-                    .select({ one: sql`1` })
-                    .from(schema.transfer)
-                    .where(
-                      and(
-                        eq(schema.transfer.deliveryId, schema.delivery.id),
-                        ne(schema.transfer.state, "complete"),
-                      ),
-                    ),
-                ),
-              ),
-            )
+            .where(finishing)
             .returning({ id: schema.delivery.id }),
-        );
+        ]);
+        return answers.at(-1)?.length ?? 0;
+      });
 
       return Transfers.of({
         finalize: Effect.fn("Transfers.finalize")(function* finalize(
@@ -353,7 +358,7 @@ export class Transfers extends Context.Service<
           const readied = yield* markReady(transfer.deliveryId);
           const delivery = yield* deliveries.view(transfer.deliveryId);
           // Only the finalize that flipped the delivery to ready reports it.
-          if (readied.length > 0) {
+          if (readied > 0) {
             yield* analytics.capture("upload_completed", senderId, {
               bytes: delivery.transfers.reduce((total, file) => total + file.size, 0),
               files: delivery.transfers.length,

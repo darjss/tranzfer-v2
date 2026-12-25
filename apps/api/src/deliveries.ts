@@ -23,7 +23,7 @@ import type {
   UserId,
 } from "@tranzfer/contracts";
 import { Database, databaseFault, dieOnDatabaseError, schema } from "@tranzfer/db";
-import { and, desc, eq, exists, gt, inArray, isNull, lt, lte, or, sql } from "drizzle-orm";
+import { and, desc, eq, gt, inArray, isNull, lt, lte, or, sql } from "drizzle-orm";
 import type { SQL } from "drizzle-orm";
 import * as Arr from "effect/Array";
 import * as Clock from "effect/Clock";
@@ -42,7 +42,7 @@ import { LinkTokens, newLinkId } from "./link-tokens";
 import { hashPassword } from "./passwords";
 import { secondsUntilRoom } from "./attempts";
 import { Plans } from "./plans";
-import { linkWrites, noteFrom, revivable } from "./revivals";
+import { cancelVersions, isLinkOf, lineage, nextVersion, noteFrom, revivable } from "./revivals";
 import { Storage } from "./storage";
 
 // D1 caps a statement at 100 bound parameters and a transfer row binds 9.
@@ -87,7 +87,7 @@ const direct: Origin = { requestId: null, uploaderEmail: null, uploaderName: nul
 
 /**
  * Rules a delivery has besides its sender's limits: an upload through a file
- * request, people it names, or an expired link it takes over. `condition`
+ * request, people it names, or another delivery it replaces. `condition`
  * joins the statement that inserts the delivery, so the rules hold when others
  * race. `explain` runs when that statement inserted nothing and the owner's own
  * limits do not explain it. It fails with why the rules refused, or succeeds
@@ -133,9 +133,8 @@ export class Deliveries extends Context.Service<
      * retry of a create that landed returns it even if a connection ended
      * since; one that never landed is refused and creates nothing.
      *
-     * With `revives`, the sender's expired delivery hands over its link in the
-     * same batch and leaves the dashboard. The new delivery has its own ids and
-     * object keys, so a purge of the old one can't touch it.
+     * With `revives` it replaces the sender's other delivery, live or expired:
+     * once every file is in, it takes over that one's link (`revivals.ts`).
      */
     readonly create: (
       senderId: UserId,
@@ -154,7 +153,11 @@ export class Deliveries extends Context.Service<
     readonly activeBytes: (senderId: UserId) => Effect.Effect<number>;
     /** The newest 50, plus older expired ones someone asked for again. */
     readonly list: (senderId: UserId) => Effect.Effect<readonly Delivery[]>;
-    /** Stops signing, kills the link, aborts uploads and removes the objects; the sweeper confirms later. */
+    /**
+     * Stops signing, kills the link, aborts uploads and removes the objects; the
+     * sweeper confirms later. It takes the versions this one replaced along. A
+     * replacement still uploading never had the link, so the old one stays.
+     */
     readonly cancel: (
       senderId: UserId,
       deliveryId: DeliveryId,
@@ -191,7 +194,11 @@ export class Deliveries extends Context.Service<
       requestId: RequestId,
       deliveryIds: readonly DeliveryId[],
     ) => Effect.Effect<readonly Delivery[]>;
-    /** Sets, replaces or (with null) removes the password on the sender's own delivery's link. */
+    /**
+     * Sets, replaces or (with null) removes the password on the sender's own
+     * delivery's link. For a replacement still uploading that is the link it
+     * will take over. A version the link has left behind reads as not found.
+     */
     readonly setPassword: (
       senderId: UserId,
       deliveryId: DeliveryId,
@@ -320,21 +327,18 @@ export class Deliveries extends Context.Service<
       const fromSender = (senderId: UserId, { recipients = [], revives }: NewDelivery) => {
         const connected = db.$count(schema.connection, connectedAmong(senderId, recipients));
         return {
-          condition: (_requestedBytes: number, now: number) => {
+          condition: () => {
             const everyoneConnected = sql`${connected} = ${recipients.length}`;
             return revives === undefined
               ? everyoneConnected
-              : sql`${everyoneConnected} and ${revivable(db, senderId, revives, now)} = 1`;
+              : sql`${everyoneConnected} and ${revivable(db, senderId, revives)} = 1`;
           },
           explain: () =>
             Effect.gen(function* explainSender() {
               if ((yield* connected) < recipients.length) {
                 return yield* new RecipientNotConnected();
               }
-              if (
-                revives !== undefined &&
-                (yield* revivable(db, senderId, revives, yield* Clock.currentTimeMillis)) === 0
-              ) {
+              if (revives !== undefined && (yield* revivable(db, senderId, revives)) === 0) {
                 return yield* new DeliveryNotRevivable();
               }
             }),
@@ -392,6 +396,7 @@ export class Deliveries extends Context.Service<
                     title: sql<string>`${input.title}`.as("title"),
                     uploaderEmail: sql<string | null>`${origin.uploaderEmail}`.as("uploader_email"),
                     uploaderName: sql<string | null>`${origin.uploaderName}`.as("uploader_name"),
+                    version: sql<number>`${nextVersion(db, input.revives)}`.as("version"),
                   })
                   .from(schema.user)
                   .where(
@@ -416,7 +421,7 @@ export class Deliveries extends Context.Service<
                   })),
                 ),
               ),
-              ...linkWrites(db, input, linkId, now),
+              db.insert(schema.link).values({ deliveryId: input.id, id: linkId }),
               ...(input.recipients === undefined
                 ? []
                 : [
@@ -492,19 +497,21 @@ export class Deliveries extends Context.Service<
             "delivery.file_count": row.transfers.length,
             "delivery.status": row.status,
           });
-          yield* batch([
-            db
-              .update(schema.delivery)
-              .set({ status: "cancelled" })
-              .where(eq(schema.delivery.id, deliveryId)),
-            db
-              .update(schema.transfer)
-              .set({ state: "cancelled" })
-              .where(eq(schema.transfer.deliveryId, deliveryId)),
-          ]);
-          yield* removeObjects(
-            deliveryId,
-            row.transfers.map((transfer) => transfer.objectKey),
+          yield* batch(cancelVersions(db, deliveryId, yield* Clock.currentTimeMillis));
+          const ended = yield* db.query.delivery.findMany({
+            columns: { id: true },
+            where: {
+              RAW: (table) => inArray(table.id, lineage(deliveryId)),
+              purgedAt: { isNull: true },
+              status: "cancelled",
+            },
+            with: { transfers: { columns: { objectKey: true } } },
+          });
+          yield* Effect.forEach(ended, ({ id, transfers }) =>
+            removeObjects(
+              id,
+              transfers.map((transfer) => transfer.objectKey),
+            ),
           ).pipe(Effect.provideService(Storage, storage));
           return yield* view(deliveryId);
         }, dieOnDatabaseError),
@@ -646,22 +653,7 @@ export class Deliveries extends Context.Service<
           const changed = yield* db
             .update(schema.link)
             .set({ passwordHash })
-            .where(
-              and(
-                eq(schema.link.deliveryId, deliveryId),
-                exists(
-                  db
-                    .select({ one: sql`1` })
-                    .from(schema.delivery)
-                    .where(
-                      and(
-                        eq(schema.delivery.id, schema.link.deliveryId),
-                        eq(schema.delivery.senderId, senderId),
-                      ),
-                    ),
-                ),
-              ),
-            )
+            .where(isLinkOf(db, senderId, deliveryId))
             .returning({ id: schema.link.id });
           if (changed.length === 0) {
             return yield* new DeliveryNotFound();
