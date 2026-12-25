@@ -10,7 +10,7 @@ Written before the code. Each line says what the reader does about it.
 
 - **Decompression bomb.** The file is read as a stream. It stops at 4 GiB of XML and never holds more than the text it is still reading.
 - **Entity expansion, external entities.** `<!DOCTYPE` is refused. Only the five XML names and numeric references are decoded.
-- **Endless nesting, markup or records.** Depth, tag length, records and kept text all have limits. Text past its limit is reported as unread when it could have named something.
+- **Endless nesting, markup or records.** Depth, tag length, elements, records and kept text all have limits. The worst file we built keeps the reader busy for about 25 seconds in constant memory, without blocking the event loop, and can be interrupted. Text past its limit is reported as unread when it could have named something.
 - **Cut short, not XML, not Premiere.** A typed failure. A partial list is never returned, because it would look complete.
 - **A path to something private** (`~/.ssh/id_rsa`). A stored path is a claim. Every file says whether it is in the project's folder, on its drive or elsewhere, judged after symlinks, and whether its type is one an editor uses.
 - **A path that acts when touched.** On Windows, looking at `\\server\share` signs in to that server and hands it a password hash. A share is only touched when the project itself is on it. Devices, pipes, `/dev`, `/proc` and automount folders are never touched.
@@ -20,7 +20,7 @@ Written before the code. Each line says what the reader does about it.
 ### A file is there and we say it's missing
 
 - The project was written on another system: `D:\` on a Mac, `/Volumes` on Windows, a share mounted as a folder.
-- The drive has another letter or name today.
+- The drive has another letter or name today. The same folders are tried on every mounted drive, except for a file at a drive's root, where only the name would match.
 - The whole folder moved. Premiere's relative path is tried from the project's folder. A record can hold several.
 - The name is spelled the same but encoded or capitalized differently (é as one or two characters).
 - We may not look (`denied`), or gave up looking in a huge folder (`searchCut`). Both are said.
