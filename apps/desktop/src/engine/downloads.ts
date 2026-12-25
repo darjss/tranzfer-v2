@@ -249,6 +249,10 @@ const make = Effect.gen(function* makeDownloads() {
         await landed?.close();
       }
       await syncLanding(target);
+      if (file.size === 0) {
+        // No bytes to share.
+        await dropPart(temp);
+      }
       return true;
     });
   });
