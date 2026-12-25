@@ -69,10 +69,12 @@ import {
 import {
   InvalidUpload,
   NotUploaded,
+  SignCopyPayload,
   SignedUrl,
   SignRequestUploadPayload,
   SignUploadPayload,
   StorageUnavailable,
+  StoredFile,
   UploadClosed,
 } from "./upload";
 
@@ -147,6 +149,19 @@ export class Api extends RpcGroup.make(
   Rpc.make("SignUpload", {
     error: Schema.Union([...transferErrors, RateLimited]),
     payload: SignUploadPayload,
+    success: SignedUrl,
+  }).middleware(Authenticated),
+  // Files the caller already stored in another live delivery, so they needn't
+  // be sent again. Only the caller's own are ever named, someone else's
+  // delivery reads as none, and a source that can't be used is InvalidUpload
+  // whatever the reason.
+  Rpc.make("ListStored", {
+    payload: Schema.Struct({ deliveryId: DeliveryId }),
+    success: Schema.Array(StoredFile),
+  }).middleware(Authenticated),
+  Rpc.make("SignCopy", {
+    error: Schema.Union([...transferErrors, RateLimited]),
+    payload: SignCopyPayload,
     success: SignedUrl,
   }).middleware(Authenticated),
   Rpc.make("FinalizeTransfer", {

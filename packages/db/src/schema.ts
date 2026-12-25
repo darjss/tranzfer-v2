@@ -221,6 +221,10 @@ export const transfer = sqliteTable(
     size: integer("size").notNull(),
     contentType: text("content_type"),
     sourceModifiedAt: integer("source_modified_at", { mode: "timestamp_ms" }).notNull(),
+    // `<version>:<sha256>` as the sender's client computed it; null when it
+    // sent none. Not indexed on purpose: a lookup by content could walk other
+    // people's rows, so `Transfers.stored` starts from the sender's deliveries.
+    fingerprint: text("fingerprint"),
     state: text("state", { enum: TransferState.literals }).default("uploading").notNull(),
     etag: text("etag"),
     completedAt: integer("completed_at", { mode: "timestamp_ms" }),

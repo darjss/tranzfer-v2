@@ -42,6 +42,15 @@ export const makeMemoryStorage = () => {
         Effect.sync(() => {
           sealed.push(key);
         }),
+      signCopy: (key, { partNumber }, { key: source, range }) =>
+        Effect.succeed<SignedUrl>({
+          expiresAt: new Date(0),
+          headers: {
+            range: range === undefined ? "whole" : `${range.first}-${range.last}`,
+            source,
+          },
+          url: `memory://Copy/${key}/${partNumber}`,
+        }),
       signDownload: (key, _filename, ttl) =>
         Effect.map(Clock.currentTimeMillis, (now) => ({
           expiresAt: new Date(now + Duration.toMillis(ttl)),

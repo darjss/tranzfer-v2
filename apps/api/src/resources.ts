@@ -32,7 +32,13 @@ export const App = Cloudflare.D1.Database("App", {
 export const Files = Cloudflare.R2.Bucket("Files", {
   cors: [
     {
-      allowedHeaders: ["content-type", "if-none-match", "range"],
+      allowedHeaders: [
+        "content-type",
+        "if-none-match",
+        "range",
+        "x-amz-copy-source",
+        "x-amz-copy-source-range",
+      ],
       allowedMethods: ["GET", "HEAD", "PUT", "POST"],
       // Output.fromEffect so alchemy resolves the origin at plan/deploy; a
       // bare Effect serializes into the CORS payload. orDie fails the plan

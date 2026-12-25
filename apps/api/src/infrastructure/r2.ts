@@ -171,6 +171,33 @@ const make = (credentials: BucketCredentials) =>
         yield* abortAll(bucket, key, (found) => found === key);
       }),
 
+      signCopy: Effect.fn("Storage.signCopy")(function* signCopy(
+        key: string,
+        part: { readonly partNumber: number; readonly uploadId: string },
+        source: {
+          readonly key: string;
+          readonly range: { readonly first: number; readonly last: number } | undefined;
+        },
+      ) {
+        const { bucketName } = yield* credentials;
+        const url = yield* objectUrl(credentials, key);
+        url.searchParams.set("partNumber", String(part.partNumber));
+        url.searchParams.set("uploadId", part.uploadId);
+        const copySource = { "x-amz-copy-source": `/${bucketName}/${source.key}` };
+        // Signed in, so the client can't point the copy at another object.
+        return yield* presign(
+          "PUT",
+          url,
+          UPLOAD_URL_TTL,
+          source.range === undefined
+            ? copySource
+            : {
+                ...copySource,
+                "x-amz-copy-source-range": `bytes=${source.range.first}-${source.range.last}`,
+              },
+        );
+      }),
+
       signDownload: Effect.fn("Storage.signDownload")(function* signDownload(
         key: string,
         filename: string,

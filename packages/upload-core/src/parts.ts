@@ -17,10 +17,37 @@ export const partBytes = (parts: ReadonlySet<number>, size: number) => {
 const field = (xml: string, name: string) =>
   new RegExp(`<${name}>([^<]*)</${name}>`, "u").exec(xml)?.[1];
 
-// Node has no DOMParser, so this reads the one response we need: ListParts,
-// where every value is escaped text in an element without attributes. Anything
-// else, a cut-off body included, is undefined. A misread list would hide parts
-// R2 holds.
+const request = (method: string, signed: SignedUrl) =>
+  Effect.tryPromise({
+    catch: () => uploadFailed({ code: "NETWORK" }),
+    try: async (signal) => {
+      const response = await fetch(signed.url, { headers: signed.headers, method, signal });
+      return { ok: response.ok, status: response.status, xml: await response.text() };
+    },
+  });
+
+/** Starts a multipart upload and returns its id. */
+export const createUpload = (signed: SignedUrl) =>
+  Effect.flatMap(request("POST", signed), ({ ok, status, xml }) => {
+    const uploadId = ok ? field(xml, "UploadId") : undefined;
+    return uploadId === undefined ? uploadFailed({ status }) : Effect.succeed(uploadId);
+  });
+
+/**
+ * Sends a copy `SignCopy` signed: storage fills the part itself, no bytes leave
+ * this device. S3 can answer 200 and still fail, with the error in the body, so
+ * only an ETag says the part is there.
+ */
+export const copyPart = (signed: SignedUrl) =>
+  Effect.flatMap(request("PUT", signed), ({ ok, status, xml }) =>
+    ok && field(xml, "ETag") !== undefined
+      ? Effect.void
+      : uploadFailed({ status: ok ? 500 : status }),
+  );
+
+// Node has no DOMParser, so this reads ListParts, where every value is escaped
+// text in an element without attributes. Anything else, a cut-off body
+// included, is undefined. A misread list would hide parts R2 holds.
 const readListParts = (xml: string) => {
   const body = /<ListPartsResult(?:\s[^>]*)?>(.*)<\/ListPartsResult>\s*$/su.exec(xml)?.[1];
   if (body === undefined) {
@@ -52,21 +79,13 @@ export const listRemoteParts = Effect.fn("Uploads.listRemoteParts")(function* li
   const parts: ListedPart[] = [];
   let marker: number | undefined;
   for (;;) {
-    const signed = yield* sign(marker);
-    const response = yield* Effect.tryPromise({
-      catch: () => uploadFailed({ code: "NETWORK" }),
-      try: async () => await fetch(signed.url, { headers: signed.headers }),
-    });
-    const xml = yield* Effect.tryPromise({
-      catch: () => uploadFailed({ code: "NETWORK" }),
-      try: async () => await response.text(),
-    });
-    if (response.status === 404 || xml.includes("NoSuchUpload")) {
+    const { ok, status, xml } = yield* request("GET", yield* sign(marker));
+    if (status === 404 || xml.includes("NoSuchUpload")) {
       return "gone" as const;
     }
-    const page = response.ok ? readListParts(xml) : undefined;
+    const page = ok ? readListParts(xml) : undefined;
     if (page === undefined) {
-      return yield* uploadFailed({ status: response.status });
+      return yield* uploadFailed({ status });
     }
     parts.push(...page.parts);
     if (page.next === undefined) {
