@@ -8,8 +8,10 @@ import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 
 import { INTENT } from "../shared/channels";
+import { CardStage } from "../shared/cards";
 import { Account, Intent } from "../shared/snapshot";
 import { AccountHolder } from "./account";
+import { Cards } from "./cards";
 import { Engine } from "./engine";
 import { Shell } from "./shell";
 import { setStartAtLogin, startsAtLogin } from "./start-at-login";
@@ -37,6 +39,7 @@ const decodeIntent = Schema.decodeUnknownOption(Intent);
 const Intents = Layer.effectDiscard(
   Effect.gen(function* intents() {
     const account = yield* AccountHolder;
+    const cards = yield* Cards;
     const shell = yield* Shell;
     const transfers = yield* Transfers;
     const view = yield* View;
@@ -44,16 +47,21 @@ const Intents = Layer.effectDiscard(
 
     const answer = Intent.match({
       Act: ({ action, key }) => transfers.act(key, action),
+      AddDestination: () => cards.addDestination,
       CancelSignIn: () => account.cancelSignIn,
       Choose: ({ what }) => transfers.choose(what),
+      ChooseCard: () => cards.choose,
+      CopyCard: ({ drivesWanted }) => cards.copy(drivesWanted),
       CopyLink: ({ key }) => transfers.copyLink(key),
       Download: ({ delivery }) => transfers.download(delivery),
       DropDraft: () => transfers.dropDraft,
+      PutCardAway: () => cards.putAway,
       Quit: () =>
         Effect.sync(() => {
           app.quit();
         }),
       Ready: () => shell.push,
+      RemoveDestination: ({ path }) => cards.removeDestination(path),
       Reveal: ({ key }) => transfers.reveal(key),
       Send: ({ people, retentionDays }) => transfers.send(people, retentionDays),
       SetStartAtLogin: ({ enabled }) =>
@@ -63,6 +71,7 @@ const Intents = Layer.effectDiscard(
         }),
       SignIn: () => account.signIn,
       SignOut: () => account.signOut,
+      StopCard: () => cards.stop,
     });
     ipcMain.on(INTENT, (event, message) => {
       const intent = isOurs(event.senderFrame) ? decodeIntent(message) : Option.none();
@@ -75,12 +84,17 @@ const Intents = Layer.effectDiscard(
 
 const Main = Intents.pipe(
   Layer.provideMerge(Shell.layer),
-  Layer.provideMerge(Transfers.layer),
+  Layer.provideMerge([Cards.layer, Transfers.layer]),
   Layer.provideMerge(AccountHolder.layer(origin)),
   Layer.provideMerge(Engine.layer(origin)),
   Layer.provideMerge(
     View.layer({
       account: Account.cases.Checking.make({}),
+      cards: {
+        card: null,
+        destinations: [],
+        stage: CardStage.cases.Choosing.make({ stopped: false }),
+      },
       draft: null,
       engine: "starting",
       inbox: null,

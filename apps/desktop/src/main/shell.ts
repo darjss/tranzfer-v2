@@ -1,7 +1,7 @@
 import { execFile } from "node:child_process";
 import { join } from "node:path";
 
-import { app, Menu, powerMonitor, Tray } from "electron";
+import { app, dialog, Menu, powerMonitor, Tray } from "electron";
 import type { BrowserWindow } from "electron";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
@@ -10,10 +10,11 @@ import * as Layer from "effect/Layer";
 import * as Schedule from "effect/Schedule";
 import * as Stream from "effect/Stream";
 
+import { CardStage } from "../shared/cards";
 import { SNAPSHOT } from "../shared/channels";
 import type { Arrival, Job } from "../shared/transfers";
 import { AccountHolder } from "./account";
-import { announce, announceArrivals, keepAwake, trayWords } from "./presence";
+import { announce, announceArrivals, announceCard, keepAwake, trayWords } from "./presence";
 import { startedHidden, startsAtLogin } from "./start-at-login";
 import { Transfers } from "./transfers";
 import { View } from "./view";
@@ -65,9 +66,34 @@ export class Shell extends Context.Service<
       let window: BrowserWindow | undefined;
       let inbox: readonly Arrival[] | null = null;
       let jobs: readonly Job[] = [];
-      let words = trayWords(jobs);
+      let card: CardStage = CardStage.cases.Choosing.make({ stopped: false });
+      let words = trayWords(jobs, card);
 
-      app.on("before-quit", () => {
+      const askToQuit = Effect.gen(function* askToQuit() {
+        const { response } = yield* Effect.promise(
+          async () =>
+            await dialog.showMessageBox({
+              buttons: ["Keep copying", "Quit anyway"],
+              cancelId: 0,
+              defaultId: 0,
+              detail:
+                "If you quit now, the card isn't safe to format. What is already copied stays, and the next copy continues from there.",
+              message: "A card is still being copied.",
+              type: "warning",
+            }),
+        );
+        if (response === 1) {
+          quitting = true;
+          app.quit();
+        }
+      });
+      app.on("before-quit", (event) => {
+        // Transfers continue on the next start. A card copy has to be asked for again.
+        if (!quitting && CardStage.guards.Copying(card)) {
+          event.preventDefault();
+          run(askToQuit);
+          return;
+        }
         quitting = true;
       });
 
@@ -171,13 +197,16 @@ export class Shell extends Context.Service<
           announceArrivals(inbox, snapshot.inbox, () => run(open));
           ({ inbox } = snapshot);
         }
-        if (snapshot.jobs !== jobs) {
+        const { stage } = snapshot.cards;
+        if (snapshot.jobs !== jobs || stage !== card) {
           announce(jobs, snapshot.jobs, () => run(open));
-          keepAwake(snapshot.jobs);
-          jobs = snapshot.jobs;
+          announceCard(card, stage, () => run(open));
+          keepAwake(snapshot.jobs, stage);
+          ({ jobs } = snapshot);
+          card = stage;
           // Rebuilding an open menu closes it, so only when the words change.
-          if (words !== trayWords(jobs)) {
-            words = trayWords(jobs);
+          if (words !== trayWords(jobs, card)) {
+            words = trayWords(jobs, card);
             describe();
           }
         }
