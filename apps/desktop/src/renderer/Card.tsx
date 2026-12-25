@@ -286,7 +286,10 @@ const Finished = (props: { result: CardResult; send: Send }) => {
               <li class={css({ mt: "2" })}>
                 <p class={path}>{copy.folder ?? copy.destination}</p>
                 <Show when={compared() && copy.problems.length === 0}>
-                  <p class={css({ color: "ok", textStyle: "sm" })}>Every file matches the card.</p>
+                  <p class={css({ color: "ok", textStyle: "sm" })}>
+                    Every {props.result.leftOut.length > 0 ? "other file" : "file"} matches the
+                    card.
+                  </p>
                 </Show>
                 <Problems problems={copy.problems} words={copyProblemWords} />
               </li>

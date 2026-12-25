@@ -584,6 +584,10 @@ export const copyCard = Effect.fn("Cards.copyCard")(function* copyCard(input: {
       if (isSystems(path) && copy.held.has(path) && (what === "taken" || what === "differs")) {
         aside.add(path);
       }
+      // Never written, because the card didn't give it.
+      if (what === "missing" && problems.has(path)) {
+        copy.problems.delete(path);
+      }
     }
   }
   for (const path of aside) {
