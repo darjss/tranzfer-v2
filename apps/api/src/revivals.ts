@@ -115,12 +115,13 @@ export const lineage = (deliveryId: DeliveryId | SQLWrapper) => sql`(
 )`;
 
 /**
- * Cancels a delivery and, once it has taken over their link, the versions
+ * Cancels a delivery and, while it holds the link they had, the versions
  * before it that still have files.
  */
 export const cancelVersions = (db: Db, deliveryId: DeliveryId, now: number) => {
   const { delivery, transfer } = schema;
   const cancelled = alias(delivery, "cancelled");
+  const newer = alias(delivery, "newer");
   const whereCancelled = (where: SQL | undefined) =>
     exists(
       db
@@ -139,6 +140,12 @@ export const cancelVersions = (db: Db, deliveryId: DeliveryId, now: number) => {
           eq(delivery.status, "ready"),
           gt(delivery.expiresAt, new Date(now)),
           whereCancelled(and(eq(cancelled.id, deliveryId), isNotNull(cancelled.expiresAt))),
+          notExists(
+            db
+              .select({ one: sql`1` })
+              .from(newer)
+              .where(and(eq(newer.revives, deliveryId), isNotNull(newer.expiresAt))),
+          ),
         ),
       ),
     db

@@ -2315,14 +2315,19 @@ layer(emailsLayer)("Inbox", (it) => {
       yield* upload(zed, fourth);
       yield* deliveries.cancel(zed, third.id);
       expect((yield* links.open(token)).deliveryId).toBe(fourth.id);
+      expect((yield* deliveries.owned(zed, second.id)).status).toBe("ready");
 
-      // Cancelling the current one takes the version still in its last day along.
+      // Cancelling the current one takes every version still in its last day along.
       const fifth = yield* replace(fourth.id);
       yield* upload(zed, fifth);
       yield* deliveries.cancel(zed, fifth.id);
       expect((yield* Effect.flip(links.open(token)))._tag).toBe("LinkNotFound");
-      expect((yield* deliveries.owned(zed, fourth.id)).status).toBe("cancelled");
-      const keys = [...fourth.transfers, ...fifth.transfers].map(({ objectKey }) => objectKey);
+      for (const { id } of [second, fourth]) {
+        expect((yield* deliveries.owned(zed, id)).status).toBe("cancelled");
+      }
+      const keys = [...second.transfers, ...fourth.transfers, ...fifth.transfers].map(
+        ({ objectKey }) => objectKey,
+      );
       expect(keys.some((key) => storage.objects.has(key))).toBe(false);
       expect((yield* Effect.flip(replace(fourth.id)))._tag).toBe("DeliveryNotRevivable");
       expect(yield* deliveries.activeBytes(zed)).toBe(0);
