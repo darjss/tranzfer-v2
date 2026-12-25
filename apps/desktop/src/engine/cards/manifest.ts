@@ -1,12 +1,21 @@
 import { createHash } from "node:crypto";
 import { mkdir, readdir, rename } from "node:fs/promises";
 import { hostname } from "node:os";
-import { basename, dirname, join } from "node:path";
+import { basename, join } from "node:path";
 
 import type { IHasher } from "hash-wasm";
 import * as Effect from "effect/Effect";
 
-import { disk, isThere, land, openForReading, readThrough, syncFolder, writeNew } from "./disk";
+import {
+  disk,
+  isThere,
+  land,
+  openForReading,
+  readThrough,
+  settle,
+  syncFolder,
+  writeNew,
+} from "./disk";
 import type { Lane } from "./disk";
 import type { ListedFile } from "./listing";
 
@@ -213,9 +222,10 @@ ${list}
       yield* disk(async () => {
         await rename(staged, target);
       });
+      yield* syncFolder(input.work);
     }
-    yield* syncFolder(dirname(target));
   }
+  yield* isAlone ? settle(target) : Effect.andThen(syncFolder(target), syncFolder(folder));
   const isWhole = isAlone
     ? Effect.map(readText(target, lane), (text) => text.includes(list))
     : isWholeHistory(target, list, lane);

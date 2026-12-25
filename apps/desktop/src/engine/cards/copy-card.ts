@@ -16,6 +16,7 @@ import {
   openForReading,
   openNew,
   readThrough,
+  settle,
   sync,
   syncFolder,
   writeFully,
@@ -171,7 +172,8 @@ const claimFolder = Effect.fnUntraced(function* claimFolder(
       yield* disk(async () => {
         await rename(join(work, "folder.new"), nameFile);
       });
-      yield* syncFolder(work);
+      yield* settle(nameFile);
+      yield* Effect.forEach([dirname(work), destination], syncFolder);
       return candidate;
     }
   }
@@ -387,6 +389,16 @@ export const copyCard = Effect.fn("Cards.copyCard")(function* copyCard(input: {
   );
 
   yield* each(going(copies), (copy) => makeFolders(copy, listing.folders));
+  yield* each(going(copies), (copy) =>
+    onCopy(
+      copy,
+      null,
+      Effect.forEach(
+        [".", ...listing.folders.filter((path) => !copy.problems.has(path)), ".."],
+        (path) => syncFolder(join(copy.folder ?? "", path)),
+      ),
+    ),
+  );
 
   const firstReads = new Map<string, string>();
   for (const file of listing.files) {
@@ -403,6 +415,9 @@ export const copyCard = Effect.fn("Cards.copyCard")(function* copyCard(input: {
         blame(copy.problems, file.path, "tooBig");
       } else if (held === undefined) {
         lacking.push(copy);
+      } else {
+        // The run that wrote it may have died before the drive had its name.
+        yield* onCopy(copy, file.path, settle(join(copy.folder ?? "", file.path)));
       }
     }
     if (lacking.length > 0) {
@@ -416,16 +431,6 @@ export const copyCard = Effect.fn("Cards.copyCard")(function* copyCard(input: {
       }
     }
   }
-  yield* each(going(copies), (copy) =>
-    onCopy(
-      copy,
-      null,
-      Effect.forEach(
-        [".", ...listing.folders.filter((path) => !copy.problems.has(path)), ".."],
-        (path) => syncFolder(join(copy.folder ?? "", path)),
-      ),
-    ),
-  );
 
   const hashed: HashedFile[] = [];
   for (const file of listing.files) {

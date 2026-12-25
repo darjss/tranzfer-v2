@@ -1,6 +1,7 @@
 import { constants } from "node:fs";
 import { link, lstat, open, rename, statfs, unlink } from "node:fs/promises";
 import type { FileHandle } from "node:fs/promises";
+import { dirname } from "node:path";
 
 import { createXXHash64 } from "hash-wasm";
 import * as Data from "effect/Data";
@@ -193,6 +194,21 @@ export const syncFolder = Effect.fnUntraced(function* syncFolder(folder: string)
   yield* sync(handle);
 }, Effect.scoped);
 
+/**
+ * Waits until the drive has a file under the name it has now. Syncing it before
+ * the rename isn't enough: FAT keeps a file's size and place next to its name,
+ * so a drive pulled out after the rename held every name with nothing in it.
+ */
+export const settle = Effect.fnUntraced(function* settle(path: string) {
+  // Windows only syncs a handle that may write.
+  const handle = yield* Effect.acquireRelease(
+    disk(async () => await open(path, "r+")),
+    closing,
+  );
+  yield* sync(handle);
+  yield* syncFolder(dirname(path));
+}, Effect.scoped);
+
 /** Writes a small file that wasn't there. */
 export const writeNew = Effect.fnUntraced(function* writeNew(path: string, text: string) {
   const handle = yield* openNew(path);
@@ -213,6 +229,9 @@ export const isThere = (path: string) =>
  * Gives a finished file its real name, unless something has it. A hard link
  * can't replace a file. FAT and exFAT have none, so there it is a look and then
  * a rename, inside a folder only this app writes to.
+ *
+ * The old name has to leave the drive first. FAT can hold both after a power
+ * cut, and then deleting the leftover would free the finished file's bytes.
  */
 export const land = Effect.fnUntraced(function* land(temp: string, target: string) {
   const linked = yield* disk(async () => {
@@ -227,7 +246,9 @@ export const land = Effect.fnUntraced(function* land(temp: string, target: strin
   if (!linked && (yield* isThere(target))) {
     return yield* new DiskError({ code: "EEXIST" });
   }
-  return yield* disk(async () => {
+  yield* disk(async () => {
     await (linked ? unlink(temp) : rename(temp, target));
   });
+  yield* syncFolder(dirname(temp));
+  return yield* settle(target);
 });
