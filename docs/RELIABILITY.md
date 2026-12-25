@@ -484,6 +484,18 @@ The engine process (`apps/desktop/src/engine`) owns file access, transport and t
 
 Not proven yet: a reboot, a real sleep and wake, a disk pulled during a write, macOS and Windows file systems, and an interrupted app update. Verify them before claiming them.
 
+### Camera cards
+
+A wrong "safe to format" loses a day of footage, so the engine in `apps/desktop/src/engine/cards` fails towards "do not format":
+
+- Only `judge` makes `SafeToFormat`. It needs every file on the card present and equal on as many separate physical drives as the person asked for. A drive we can't identify, a copy on the card's own drive and a second folder on one drive never add to that number.
+- The card is opened for reading only and read twice: once to write every copy, once more while the copies are read back. The second read catches a reader or cable that garbled the first. Nothing here catches a card that gives the same wrong bytes twice.
+- A read-back only counts when it went past the OS cache: `O_DIRECT` on Linux file systems known to honor it, `FILE_FLAG_NO_BUFFERING` on Windows. Node can't ask macOS for that, so there the answer is `MaybeFromMemory` until the drives have been remounted. It proves what the drive returns now, which can still come from the drive's own cache.
+- Links, devices, unreadable files, and anything that changed, vanished or appeared while copying are named, and the card isn't safe. Nothing is renamed to fit a drive. Extended attributes, permissions, creation times and folder times aren't copied.
+- A file is written under `.tranzfer-cards` on the destination, synced, given its name without replacing anything, and synced again under that name: FAT keeps a file's size beside its name, and without the second sync a drive pulled out after the verdict held empty files.
+- A run after a crash may skip writing a file. It never skips checking one.
+- A copy that matches gets an ASC MHL v2 history with xxh64. A copy that doesn't gets none.
+
 ## The two ways to fail
 
 Overengineering. Given the choice between a beautiful generic transfer abstraction and a 350 GB upload that survives a router restart, pick the upload. Given a five-backend storage adapter and R2 resume working after a browser restart, pick resume. Given a perfect event-sourced architecture and a real editor finishing a failed upload, pick the editor.

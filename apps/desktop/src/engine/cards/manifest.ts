@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { mkdir, readdir, rename } from "node:fs/promises";
 import { hostname } from "node:os";
-import { basename, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 
 import type { IHasher } from "hash-wasm";
 import * as Effect from "effect/Effect";
@@ -12,7 +12,7 @@ import {
   land,
   openForReading,
   readThrough,
-  settle,
+  syncFile,
   syncFolder,
   writeNew,
 } from "./disk";
@@ -225,7 +225,9 @@ ${list}
       yield* syncFolder(input.work);
     }
   }
-  yield* isAlone ? settle(target) : Effect.andThen(syncFolder(target), syncFolder(folder));
+  // Again for one an earlier run left, which may have died before this.
+  yield* isAlone ? syncFile(target) : syncFolder(target);
+  yield* syncFolder(dirname(target));
   const isWhole = isAlone
     ? Effect.map(readText(target, lane), (text) => text.includes(list))
     : isWholeHistory(target, list, lane);

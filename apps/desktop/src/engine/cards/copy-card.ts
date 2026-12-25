@@ -16,8 +16,8 @@ import {
   openForReading,
   openNew,
   readThrough,
-  settle,
   sync,
+  syncFile,
   syncFolder,
   writeFully,
   writeNew,
@@ -172,8 +172,8 @@ const claimFolder = Effect.fnUntraced(function* claimFolder(
       yield* disk(async () => {
         await rename(join(work, "folder.new"), nameFile);
       });
-      yield* settle(nameFile);
-      yield* Effect.forEach([dirname(work), destination], syncFolder);
+      yield* syncFile(nameFile);
+      yield* Effect.forEach([work, dirname(work), destination], syncFolder);
       return candidate;
     }
   }
@@ -417,7 +417,7 @@ export const copyCard = Effect.fn("Cards.copyCard")(function* copyCard(input: {
         lacking.push(copy);
       } else {
         // The run that wrote it may have died before the drive had its name.
-        yield* onCopy(copy, file.path, settle(join(copy.folder ?? "", file.path)));
+        yield* onCopy(copy, file.path, syncFile(join(copy.folder ?? "", file.path)));
       }
     }
     if (lacking.length > 0) {

@@ -195,18 +195,17 @@ export const syncFolder = Effect.fnUntraced(function* syncFolder(folder: string)
 }, Effect.scoped);
 
 /**
- * Waits until the drive has a file under the name it has now. Syncing it before
- * the rename isn't enough: FAT keeps a file's size and place next to its name,
- * so a drive pulled out after the rename held every name with nothing in it.
+ * Waits until the drive has a file as it is now. A file synced before a rename
+ * needs it again after: FAT keeps a file's size and place next to its name, so a
+ * drive pulled out after the rename held every name with nothing in it.
  */
-export const settle = Effect.fnUntraced(function* settle(path: string) {
+export const syncFile = Effect.fnUntraced(function* syncFile(path: string) {
   // Windows only syncs a handle that may write.
   const handle = yield* Effect.acquireRelease(
     disk(async () => await open(path, "r+")),
     closing,
   );
   yield* sync(handle);
-  yield* syncFolder(dirname(path));
 }, Effect.scoped);
 
 /** Writes a small file that wasn't there. */
@@ -229,9 +228,6 @@ export const isThere = (path: string) =>
  * Gives a finished file its real name, unless something has it. A hard link
  * can't replace a file. FAT and exFAT have none, so there it is a look and then
  * a rename, inside a folder only this app writes to.
- *
- * The old name has to leave the drive first. FAT can hold both after a power
- * cut, and then deleting the leftover would free the finished file's bytes.
  */
 export const land = Effect.fnUntraced(function* land(temp: string, target: string) {
   const linked = yield* disk(async () => {
@@ -249,6 +245,11 @@ export const land = Effect.fnUntraced(function* land(temp: string, target: strin
   yield* disk(async () => {
     await (linked ? unlink(temp) : rename(temp, target));
   });
-  yield* syncFolder(dirname(temp));
-  return yield* settle(target);
+  if (!linked) {
+    // The old name has to leave the drive first. FAT can hold both after a power
+    // cut, and then deleting the leftover would free the finished file's bytes.
+    yield* syncFolder(dirname(temp));
+    yield* syncFile(target);
+  }
+  return yield* syncFolder(dirname(target));
 });
