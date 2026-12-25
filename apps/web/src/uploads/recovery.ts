@@ -80,31 +80,3 @@ export const forget = (transferIds: readonly TransferId[]) =>
   Effect.tryPromise(async () => {
     await delMany([...transferIds], idb());
   }).pipe(Effect.catch(warn("forget")));
-
-const MIB = 1024 * 1024;
-const SMALL_FILE = MIB;
-const SAMPLE = 64 * 1024;
-const SAMPLES = 16;
-
-const hexOf = (digest: ArrayBuffer) =>
-  [...new Uint8Array(digest)].map((byte) => byte.toString(16).padStart(2, "0")).join("");
-
-/**
- * Fingerprint version 1: a whole-file SHA-256 at 1 MiB and under; larger
- * files hash 16 samples of 64 KiB spread over the file, ends included.
- * Sampled, not full integrity (RELIABILITY.md: file identity).
- */
-export const fingerprint = (file: Blob) =>
-  Effect.tryPromise(async () => {
-    const parts: Blob[] = [];
-    if (file.size <= SMALL_FILE) {
-      parts.push(file);
-    } else {
-      for (let i = 0; i < SAMPLES; i += 1) {
-        const offset = Math.floor((i * (file.size - SAMPLE)) / (SAMPLES - 1));
-        parts.push(file.slice(offset, offset + SAMPLE));
-      }
-    }
-    const digest = await crypto.subtle.digest("SHA-256", await new Blob(parts).arrayBuffer());
-    return { sha256: hexOf(digest), version: 1 as const };
-  });

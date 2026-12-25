@@ -1,7 +1,7 @@
 import { createRoot, createSignal, createStore, runWithOwner } from "solid-js";
 
+import type { UploadFailed } from "@tranzfer/upload-core";
 import type { ApiError } from "../api/errors";
-import type { UploadFailed } from "./failure";
 
 // Module state, not component state, so uploads survive navigation (law 11).
 export type TransferPhase =

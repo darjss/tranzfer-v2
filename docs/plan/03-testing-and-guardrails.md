@@ -9,7 +9,6 @@ All native oxlint rules in `lint.config.ts`. No custom plugin.
 - Ceilings: `max-lines-per-function` 150 (skip blank lines and comments), `complexity` 15, `max-depth` 4, `import/no-cycle`. I measured on 2026-09-24 and the only violation at these limits is `Landing` in `apps/web/src/landing/Landing.tsx`, at 331 lines. Split it into its page sections in the same PR. Exempt migrations and `e2e/scenarios/**` from the function limit.
 - Boundaries with per-path `no-restricted-imports`:
   - `packages/contracts`: no `solid-js`, `drizzle-orm`, `cloudflare:*`, `better-auth`, `@distilled.cloud/polar` or app paths.
-  - `packages/upload-core`, once it exists: no `solid-js`, `@uppy/*`, `drizzle-orm` or `cloudflare:*`.
   - `packages/db`: no `solid-js`, `@uppy/*` or app paths.
   - `apps/api`: no `solid-js`, `@uppy/*` or `apps/web` paths.
   - `apps/web`: no `drizzle-orm`, `@tranzfer/db`, `better-auth` server modules or `apps/api` paths.
@@ -20,7 +19,7 @@ All native oxlint rules in `lint.config.ts`. No custom plugin.
 ## Contract snapshot
 
 - Add a script that emits declarations for `packages/contracts` and diffs them against a committed snapshot. RPC tag names and struct fields survive as literal types, so renaming `Health` or dropping a field fails. Additions pass and get recorded with `--update`. Run it in the `verify` workflow.
-- When `upload-core` exists, add the IndexedDB recovery record schema to the snapshot. Future versions of the app have to read it.
+- Add the IndexedDB recovery record schema (`apps/web/src/uploads/recovery.ts`) to the snapshot. Future versions of the app have to read it.
 
 ## Browser harness, with resume
 

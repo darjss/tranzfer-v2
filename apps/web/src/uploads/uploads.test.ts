@@ -9,6 +9,13 @@ import {
   TransferId,
   UploadRequest,
 } from "@tranzfer/contracts";
+import {
+  fingerprint,
+  isTransientUploadError,
+  putAlreadyLanded,
+  retryWhileNotUploaded,
+  verifyParts,
+} from "@tranzfer/upload-core";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Option from "effect/Option";
@@ -21,16 +28,9 @@ import { RpcClientDefect, RpcClientError } from "effect/rpc/RpcClientError";
 
 import { appError } from "../api/errors";
 import { retryTransport } from "../api/retry";
-import { fingerprint } from "./recovery";
 import { makeUploadSpans } from "./spans";
 import { chosenFiles, deliveryTitle } from "./files";
-import {
-  isTransientUploadError,
-  putAlreadyLanded,
-  retryWhileNotUploaded,
-  toUploadRequest,
-} from "./transport";
-import { verifyParts } from "./verify";
+import { toUploadRequest } from "./transport";
 
 const file = (name: string, relativePath = "") =>
   Object.assign(new File(["x"], name), { relativePath });

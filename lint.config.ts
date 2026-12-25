@@ -223,6 +223,24 @@ export const lintConfig = (
         },
       },
       {
+        files: ["packages/upload-core/src/**"],
+        rules: {
+          "no-restricted-imports": [
+            "error",
+            {
+              patterns: [
+                serverOnlyImports,
+                {
+                  group: ["solid-js", "@solidjs/*", "@uppy/*", "cloudflare:*"],
+                  message:
+                    "upload-core runs in the browser and in Node: no UI, Uppy or Worker bindings (docs/STRUCTURE.md).",
+                },
+              ],
+            },
+          ],
+        },
+      },
+      {
         files: ["apps/api/src/infrastructure/**"],
         rules: {
           "no-restricted-imports": [
@@ -335,7 +353,7 @@ export const lintConfig = (
 
 export const rootLint = lintConfig(
   {
-    api: ["apps/api/**", "apps/web/src/**", "e2e/**", "packages/contracts/**", "packages/db/**"],
+    api: ["apps/api/**", "apps/web/src/**", "e2e/**", "packages/**"],
     components: ["apps/web/**/*.tsx"],
     web: ["apps/web/**"],
   },

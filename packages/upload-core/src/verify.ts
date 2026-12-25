@@ -1,4 +1,5 @@
 import { createMD5 } from "hash-wasm";
+import type { FileSource } from "./fingerprint";
 
 /** One part R2 lists for an open upload. Its ETag is the part's MD5 hex. */
 export interface ListedPart {
@@ -7,22 +8,10 @@ export interface ListedPart {
   readonly size: number;
 }
 
-export interface VerifyRequest {
-  readonly file: Blob;
-  readonly parts: readonly ListedPart[];
-  readonly partSize: number;
-}
-
-/** `checked` counts bytes hashed so far, `ok` ends the run, `failed` is a read or hash error. */
-export type VerifyReply =
-  | { readonly checked: number }
-  | { readonly ok: boolean }
-  | { readonly failed: true };
-
 // Bounds memory to one slice instead of one part.
 const SLICE = 8 * 1024 * 1024;
 
-const md5Of = async (file: Blob, start: number, end: number) => {
+const md5Of = async (file: FileSource, start: number, end: number) => {
   const hash = await createMD5();
   const feed = async (offset: number): Promise<string> => {
     if (offset >= end) {
@@ -39,12 +28,12 @@ const md5Of = async (file: Blob, start: number, end: number) => {
 /**
  * The fingerprint samples 16 spots, so an edit between samples could pass it.
  * Parts R2 already holds must hash to their ETags against the picked file, or
- * the resumed upload would seal an object mixing old and new bytes. Runs in a
- * worker (hash.worker.ts): hashing a 64 MiB part holds a thread for ~120 ms.
+ * the resumed upload would seal an object mixing old and new bytes. Run it off
+ * the UI thread: hashing a 64 MiB part holds a thread for ~120 ms.
  * `onChecked` gets the bytes hashed so far after each part.
  */
 export const verifyParts = async (
-  file: Blob,
+  file: FileSource,
   parts: readonly ListedPart[],
   partSizeBytes: number,
   onChecked?: (bytes: number) => void,

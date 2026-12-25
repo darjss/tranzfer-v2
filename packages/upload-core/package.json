@@ -1,0 +1,21 @@
+{
+  "name": "@tranzfer/upload-core",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Upload rules shared by the web app and the desktop engine.",
+  "license": "MIT",
+  "type": "module",
+  "sideEffects": false,
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "@tranzfer/contracts": "workspace:*",
+    "effect": "catalog:",
+    "hash-wasm": "4.12.0"
+  },
+  "devDependencies": {
+    "@types/node": "catalog:",
+    "typescript": "catalog:"
+  }
+}
