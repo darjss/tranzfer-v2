@@ -332,13 +332,13 @@ layer(Target.layer)("staging deliveries", (it) => {
 
         // Bringing a link back compares picked files with R2's ETags, so their
         // form matters: the MD5 of the parts' MD5s and their count, or the
-        // plain MD5 of a single PUT.
+        // plain MD5 of a single PUT, both in quotes.
         const parts = etags.map((etag) => Buffer.from(etag, "hex"));
         const kept = yield* api.ListSentFiles({ deliveryId });
         expect(Object.fromEntries(kept.map(({ etag, path }) => [path, etag]))).toEqual({
-          "Ep31/cam/big.bin": `${md5(Buffer.concat(parts)).toString("hex")}-3`,
-          "Ep31/empty.txt": md5(Buffer.alloc(0)).toString("hex"),
-          "Ep31/small.txt": `${md5(md5(small)).toString("hex")}-1`,
+          "Ep31/cam/big.bin": `"${md5(Buffer.concat(parts)).toString("hex")}-3"`,
+          "Ep31/empty.txt": `"${md5(Buffer.alloc(0)).toString("hex")}"`,
+          "Ep31/small.txt": `"${md5(md5(small)).toString("hex")}-1"`,
         });
       }).pipe(Effect.ensuring(cleanup(api, delivery.id)));
     }),

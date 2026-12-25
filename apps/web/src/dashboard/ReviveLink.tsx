@@ -58,9 +58,11 @@ export function ReviveLink(props: { delivery: Delivery; revival: LinkRevival }) 
       : props.delivery.retentionDays;
   const busy = () => checking() !== undefined || sending();
 
-  const send = async (chosen: readonly ChosenFile[]) => {
+  // Takes the delivery the files were compared with: the sheet can move on to
+  // another one while they are being hashed.
+  const send = async (delivery: Delivery, chosen: readonly ChosenFile[], lasts: RetentionDays) => {
     setSending(true);
-    const { delivery, revival } = props;
+    const { revival } = props;
     // It reaches the people it was for who never got it all, if they are still
     // connected.
     const recipients = delivery.recipients
@@ -69,7 +71,7 @@ export function ReviveLink(props: { delivery: Delivery; revival: LinkRevival }) 
           status !== "received" && revival.connected.some((person) => person.id === id),
       )
       .map(({ id }) => id);
-    const failure = await revival.send(chosen, days(), recipients, delivery);
+    const failure = await revival.send(chosen, lasts, recipients, delivery);
     setSending(false);
     if (failure !== undefined) {
       setProblem(`${failure} Nothing was uploaded.`);
@@ -90,11 +92,12 @@ export function ReviveLink(props: { delivery: Delivery; revival: LinkRevival }) 
     setProblem(undefined);
     setCompared(undefined);
     setChecking({ checked: 0, total: 0 });
-    const { id: deliveryId } = props.delivery;
+    const { delivery } = props;
+    const lasts = days();
     // Every byte is hashed, which takes minutes for a big file, so the block
     // says how far it is. It is still far quicker than the upload after it.
     const exit = await runtime.runPromiseExit(
-      ApiClient.use((api) => retryTransport(api.ListSentFiles({ deliveryId }))).pipe(
+      ApiClient.use((api) => retryTransport(api.ListSentFiles({ deliveryId: delivery.id }))).pipe(
         Effect.flatMap((sent) =>
           compareToSent(sent, chosen, (progress) => {
             setChecking(progress);
@@ -106,7 +109,7 @@ export function ReviveLink(props: { delivery: Delivery; revival: LinkRevival }) 
     if (Exit.isFailure(exit)) {
       setProblem(appError(exit.cause).message);
     } else if (exit.value.differences.length === 0) {
-      await send(exit.value.files);
+      await send(delivery, exit.value.files, lasts);
     } else {
       setCompared(exit.value);
     }
@@ -204,7 +207,7 @@ export function ReviveLink(props: { delivery: Delivery; revival: LinkRevival }) 
                 <Button
                   disabled={busy()}
                   onClick={() => {
-                    void send(pick().files);
+                    void send(props.delivery, pick().files, days());
                   }}
                   size="sm"
                 >

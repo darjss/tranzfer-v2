@@ -148,7 +148,7 @@ const makeWorld = (
           AskForLink: (input) =>
             Effect.sync(() => {
               asked.push(input);
-              return { willEmail: input.email !== null };
+              return { full: input.name === "Late", willEmail: input.email !== null };
             }),
           BlockConnection: () => Effect.die("unused"),
           CancelDelivery: () => Effect.die("unused"),

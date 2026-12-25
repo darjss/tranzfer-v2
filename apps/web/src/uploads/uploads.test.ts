@@ -18,6 +18,7 @@ import {
   retryWhileNotUploaded,
   verifyParts,
 } from "@tranzfer/upload-core";
+import * as Arr from "effect/Array";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Option from "effect/Option";
@@ -267,7 +268,10 @@ describe("matchesObject", () => {
         [bytes.subarray(0, size), bytes.subarray(size)],
         (part) => etag(part),
       );
-      const whole = `${yield* etag(Uint8Array.fromHex(digests.join("")))}-2`;
+      const joined = digests.flatMap((digest) =>
+        Arr.makeBy(16, (n) => Number.parseInt(digest.slice(n * 2, n * 2 + 2), 16)),
+      );
+      const whole = `${yield* etag(joined)}-2`;
       const checked: number[] = [];
       expect(
         yield* Effect.promise(

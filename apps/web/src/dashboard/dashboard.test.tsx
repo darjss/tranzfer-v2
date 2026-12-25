@@ -1347,6 +1347,53 @@ describe("dashboard reactivity", () => {
     await runtime.dispose();
   });
 
+  // The sheet stays mounted from one delivery to the next. A pick left behind
+  // would send the first delivery's files under the second one's link.
+  it("a pick for one expired link never carries over to another", async () => {
+    const [first, second] = [
+      { ...delivery("First", "ready", [3]), status: "expired" as const },
+      { ...delivery("Second", "ready", [3]), status: "expired" as const },
+    ];
+    const runtime = makeWorld([first, second]);
+    const [shown, setShown] = createSignal<Delivery>(first);
+    render(() => (
+      <RuntimeContext value={runtime}>
+        <DeliverySheet
+          cancel={nothingToReport}
+          close={noop}
+          delivery={shown()}
+          online
+          revival={revival}
+          setPassword={nothingToReport}
+        />
+      </RuntimeContext>
+    ));
+    flush();
+    const pick = () => {
+      const picker = document.querySelector<HTMLInputElement>('input[type="file"]');
+      if (picker === null) {
+        throw new Error("the sheet has no file input");
+      }
+      fireEvent.change(picker, { target: { files: [new File(["four"], "0.bin")] } });
+    };
+    pick();
+    expect(await screen.findByText("First/0.bin")).toBeInTheDocument();
+    setShown(second);
+    flush();
+    expect(screen.queryByRole("alert", { hidden: true })).toBeNull();
+    expect(button("Choose files")).toBeEnabled();
+
+    // The same while the files are still being compared.
+    pick();
+    setShown(first);
+    flush();
+    await expect(screen.findByRole("alert", { hidden: true }, { timeout: 300 })).rejects.toThrow(
+      "Unable to find role",
+    );
+    expect(button("Choose files")).toBeEnabled();
+    await runtime.dispose();
+  });
+
   it("Try again re-reads a list that failed to load and the board comes back", async () => {
     const server = [delivery("Live", "ready", [MB])];
     // The first read of the list fails, which is what the user sees on a dropped request.

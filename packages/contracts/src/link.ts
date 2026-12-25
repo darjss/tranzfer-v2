@@ -73,8 +73,11 @@ export const LinkAsk = Schema.Struct({
 });
 export type LinkAsk = typeof LinkAsk.Type;
 
-/** `willEmail` is false when no address was given or it wasn't kept. */
-export const LinkAsked = Schema.Struct({ willEmail: Schema.Boolean });
+/**
+ * `full` means the delivery holds all the requests it keeps, so this one was
+ * not added. `willEmail` is false when no address was given or it wasn't kept.
+ */
+export const LinkAsked = Schema.Struct({ full: Schema.Boolean, willEmail: Schema.Boolean });
 export type LinkAsked = typeof LinkAsked.Type;
 
 /** The link works, or its files are uploading again, so there is nothing to ask for. */

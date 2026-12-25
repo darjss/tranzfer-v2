@@ -121,8 +121,9 @@ function Details(props: {
         needsFile={live.roll().needsFile}
       />
 
-      <Show when={props.delivery.status === "expired"}>
-        <ReviveLink delivery={props.delivery} revival={props.revival} />
+      {/* Keyed, so a pick for one delivery never shows under another. */}
+      <Show when={props.delivery.status === "expired" && props.delivery.id} keyed>
+        {(_id) => <ReviveLink delivery={props.delivery} revival={props.revival} />}
       </Show>
 
       <section class={sheetBlock}>

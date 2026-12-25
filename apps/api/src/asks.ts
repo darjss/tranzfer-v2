@@ -67,13 +67,14 @@ export class Asks extends Context.Service<
           if (Option.isNone(linkId)) {
             return yield* new LinkNotFound();
           }
-          yield* links.open(input.token, input.unlock).pipe(
+          const expired = links.open(input.token, input.unlock).pipe(
             Effect.andThen(Effect.fail(new LinkNotExpired())),
             Effect.catchTags({
               LinkExpired: () => Effect.void,
               LinkNotReady: () => Effect.fail(new LinkNotExpired()),
             }),
           );
+          yield* expired;
           yield* attempts.take({ ip, key: linkId.value, kind: "ask" });
 
           const now = new Date(yield* Clock.currentTimeMillis);
@@ -89,38 +90,55 @@ export class Asks extends Context.Service<
           );
           // One statement checks the link, the cap and the repeats, so a
           // revival or a second ask at the same moment can't slip past.
-          yield* db.insert(schema.deliveryAsk).select((qb) =>
-            qb
-              .select({
-                createdAt: sql<Date>`${now.getTime()}`.as("created_at"),
-                deliveryId: schema.delivery.id,
-                email: sql<string | null>`${email}`.as("email"),
-                name: sql<string>`${input.name}`.as("name"),
-                note: sql<string>`${input.note}`.as("note"),
-              })
-              .from(schema.link)
-              .innerJoin(schema.delivery, eq(schema.delivery.id, schema.link.deliveryId))
-              .where(
-                and(
-                  eq(schema.link.id, linkId.value),
-                  eq(schema.delivery.status, "ready"),
-                  lte(schema.delivery.expiresAt, now),
-                  lt(
-                    db.$count(
-                      schema.deliveryAsk,
-                      eq(schema.deliveryAsk.deliveryId, schema.delivery.id),
+          const added = yield* db
+            .insert(schema.deliveryAsk)
+            .select((qb) =>
+              qb
+                .select({
+                  createdAt: sql<Date>`${now.getTime()}`.as("created_at"),
+                  deliveryId: schema.delivery.id,
+                  email: sql<string | null>`${email}`.as("email"),
+                  name: sql<string>`${input.name}`.as("name"),
+                  note: sql<string>`${input.note}`.as("note"),
+                })
+                .from(schema.link)
+                .innerJoin(schema.delivery, eq(schema.delivery.id, schema.link.deliveryId))
+                .where(
+                  and(
+                    eq(schema.link.id, linkId.value),
+                    eq(schema.delivery.status, "ready"),
+                    lte(schema.delivery.expiresAt, now),
+                    lt(
+                      db.$count(
+                        schema.deliveryAsk,
+                        eq(schema.deliveryAsk.deliveryId, schema.delivery.id),
+                      ),
+                      ASKS_PER_DELIVERY,
                     ),
-                    ASKS_PER_DELIVERY,
-                  ),
-                  notExists(
-                    db
-                      .select({ one: sql`1` })
-                      .from(schema.deliveryAsk)
-                      .where(and(eq(schema.deliveryAsk.deliveryId, schema.delivery.id), repeat)),
+                    notExists(
+                      db
+                        .select({ one: sql`1` })
+                        .from(schema.deliveryAsk)
+                        .where(and(eq(schema.deliveryAsk.deliveryId, schema.delivery.id), repeat)),
+                    ),
                   ),
                 ),
-              ),
-          );
+            )
+            .returning({ id: schema.deliveryAsk.id });
+          if (added.length === 0) {
+            // The link was revived or cancelled since the first look, or this
+            // is a repeat, or the delivery keeps no more.
+            yield* expired;
+            const same = yield* db
+              .select({ id: schema.deliveryAsk.id })
+              .from(schema.deliveryAsk)
+              .innerJoin(schema.link, eq(schema.link.deliveryId, schema.deliveryAsk.deliveryId))
+              .where(and(eq(schema.link.id, linkId.value), repeat))
+              .limit(1);
+            if (same.length === 0) {
+              return { full: true, willEmail: false };
+            }
+          }
           const standing = yield* db
             .select({
               deliveryId: schema.deliveryAsk.deliveryId,
@@ -131,7 +149,7 @@ export class Asks extends Context.Service<
             .where(and(eq(schema.link.id, linkId.value), isNull(schema.deliveryAsk.dismissedAt)));
           const [any] = standing;
           if (any === undefined) {
-            return { willEmail: false };
+            return { full: false, willEmail: false };
           }
           yield* Effect.annotateCurrentSpan({
             "asks.standing": standing.length,
@@ -159,7 +177,10 @@ export class Asks extends Context.Service<
               ),
             );
           yield* emails.sendAsked(any.deliveryId);
-          return { willEmail: email !== null && standing.some((row) => row.email === email) };
+          return {
+            full: false,
+            willEmail: email !== null && standing.some((row) => row.email === email),
+          };
         }, dieOnDatabaseError),
 
         dismiss: Effect.fn("Asks.dismiss")(function* dismiss(

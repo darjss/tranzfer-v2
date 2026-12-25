@@ -2166,7 +2166,7 @@ layer(Asks.layer.pipe(Layer.provideMerge(emailsLayer)))("Dead links", (it) => {
       expect(refused._tag).toBe("LinkLocked");
       expect(yield* attemptCount).toBe(0);
       const { unlock } = yield* links.unlock(tokenOf(locked), "correct horse", "10.0.0.1");
-      expect(yield* ask(tokenOf(locked), { unlock })).toEqual({ willEmail: false });
+      expect(yield* ask(tokenOf(locked), { unlock })).toEqual({ full: false, willEmail: false });
       expect((yield* deliveries.owned(ada, locked.id)).asks).toHaveLength(1);
       expect((yield* deliveries.owned(ada, live.id)).asks).toEqual([]);
       yield* settleEmails;
@@ -2185,14 +2185,22 @@ layer(Asks.layer.pipe(Layer.provideMerge(emailsLayer)))("Dead links", (it) => {
         asks.map(({ name, note, willEmail }) => ({ name, note, willEmail })),
       );
 
-      expect(yield* ask(token, { name: "Ann", note: "Please" })).toEqual({ willEmail: false });
-      expect(yield* ask(token, { name: "Ann", note: "Please" })).toEqual({ willEmail: false });
+      expect(yield* ask(token, { name: "Ann", note: "Please" })).toEqual({
+        full: false,
+        willEmail: false,
+      });
+      expect(yield* ask(token, { name: "Ann", note: "Please" })).toEqual({
+        full: false,
+        willEmail: false,
+      });
       // The same words with an address are a new request, and one address asks once.
       const email = "Ann@Example.com";
       expect(yield* ask(token, { email, name: "Ann", note: "Please" })).toEqual({
+        full: false,
         willEmail: true,
       });
       expect(yield* ask(token, { email: "ann@example.com", note: "Hello?" })).toEqual({
+        full: false,
         willEmail: true,
       });
       expect(yield* words).toEqual([
@@ -2212,8 +2220,16 @@ layer(Asks.layer.pipe(Layer.provideMerge(emailsLayer)))("Dead links", (it) => {
       );
       yield* TestClock.adjust("1 minute");
       const late = { email: "late@example.com" };
-      expect(yield* ask(token, { note: "The twentieth" })).toEqual({ willEmail: false });
-      expect(yield* ask(token, late)).toEqual({ willEmail: false });
+      expect(yield* ask(token, { note: "The twentieth" })).toEqual({
+        full: false,
+        willEmail: false,
+      });
+      expect(yield* ask(token, late)).toEqual({ full: true, willEmail: false });
+      // A repeat still reads as delivered, because it was.
+      expect(yield* ask(token, { note: "The twentieth" })).toEqual({
+        full: false,
+        willEmail: false,
+      });
       expect((yield* words).length).toBe(20);
       expect(yield* addresses(ready.id)).not.toContain(late.email);
       yield* settleEmails;
@@ -2304,6 +2320,7 @@ layer(Asks.layer.pipe(Layer.provideMerge(emailsLayer)))("Dead links", (it) => {
       // The same words stay dismissed. New ones show up, without another email.
       yield* TestClock.adjust("1 minute");
       expect(yield* ask(token, { ...nasty, email: "eve@evil.example" })).toEqual({
+        full: false,
         willEmail: false,
       });
       expect((yield* deliveries.owned(cal, ready.id)).asks).toEqual([]);

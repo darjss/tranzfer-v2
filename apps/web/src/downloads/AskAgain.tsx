@@ -17,7 +17,7 @@ export const AskAgain = (props: { access: LinkAccess; senderName: string }) => {
   const [note, setNote] = createSignal("");
   const [email, setEmail] = createSignal("");
   const [problem, setProblem] = createSignal<string>();
-  const [asked, setAsked] = createSignal<string>();
+  const [asked, setAsked] = createSignal<{ next: string; title: string }>();
   const [asking, setAsking] = createOptimistic(false);
 
   const ask = action(async function* ask(words: { email: string; name: string; note: string }) {
@@ -32,14 +32,23 @@ export const AskAgain = (props: { access: LinkAccess; senderName: string }) => {
     yield;
     if (Exit.isFailure(exit)) {
       setProblem(appError(exit.cause).message);
-    } else if (words.email === "") {
-      setAsked("Keep this link. If they send the files again, they show up right here.");
+    } else if (exit.value.full) {
+      setAsked({
+        next: "Yours wasn't added. If they send the files again, they show up at this same link.",
+        title: `${props.senderName} already has many requests for this.`,
+      });
     } else {
-      setAsked(
-        exit.value.willEmail
-          ? `We'll email ${words.email} if the files come back. They show up at this same link.`
-          : "We couldn't keep your email address, so check this link again later.",
-      );
+      const { willEmail } = exit.value;
+      const kept = willEmail
+        ? `We'll email ${words.email} if the files come back. They show up at this same link.`
+        : "We couldn't keep your email address, so check this link again later.";
+      setAsked({
+        next:
+          words.email === ""
+            ? "Keep this link. If they send the files again, they show up right here."
+            : kept,
+        title: `${props.senderName} has your request.`,
+      });
     }
   });
 
@@ -116,8 +125,8 @@ export const AskAgain = (props: { access: LinkAccess; senderName: string }) => {
       >
         {(next) => (
           <div role="status">
-            <p class={css({ fontWeight: "semibold" })}>{props.senderName} has your request.</p>
-            <p class={css({ color: "ink/80", mt: "1", overflowWrap: "anywhere" })}>{next()}</p>
+            <p class={css({ fontWeight: "semibold" })}>{next().title}</p>
+            <p class={css({ color: "ink/80", mt: "1", overflowWrap: "anywhere" })}>{next().next}</p>
           </div>
         )}
       </Show>
