@@ -439,7 +439,10 @@ const make = Effect.gen(function* makeDownloads() {
         lane.confirmed(mark, 0);
         yield* moving(file.job);
       },
-      (saving, { job }) => lane.stream(job)(saving),
+      (saving, stale) => {
+        const { bytes, job, size } = current(stale);
+        return lane.stream(job, size - bytes)(saving);
+      },
       retryQuickly,
     );
 

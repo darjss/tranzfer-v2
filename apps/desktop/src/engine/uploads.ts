@@ -199,7 +199,7 @@ const make = Effect.gen(function* makeUploads() {
         lane.confirmed(mark, file.size);
       }
       return answer;
-    }).pipe(lane.stream(file.job));
+    }).pipe(lane.stream(file.job, file.size));
     // 412: an earlier PUT landed and its response was lost.
     if (status === 412) {
       return;
@@ -301,7 +301,7 @@ const make = Effect.gen(function* makeUploads() {
       live.confirmed(file.job, end - start);
       lane.confirmed(mark, end - start);
     },
-    (part, file) => lane.stream(file.job)(part),
+    (part, file) => lane.stream(file.job, Math.min(file.part_size, file.size))(part),
     retryQuickly,
   );
 

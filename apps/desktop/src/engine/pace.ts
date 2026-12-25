@@ -19,7 +19,9 @@ const RECEIVE_STREAMS = 3;
 
 const OFFICE_HOURS: Hours = { from: 9 * 60, to: 18 * 60 };
 const BYTES_PER_MBIT = 125_000;
-const REMEMBERED_FOR_MS = 7 * 86_400_000;
+const MINUTE_MS = 60_000;
+const DAY_MS = 86_400_000;
+const REMEMBERED_FOR_MS = 7 * DAY_MS;
 /** Two a day. Past two months a time of day means nothing. */
 const MOST_TURNS = 120;
 
@@ -47,15 +49,28 @@ const isWithin = ({ from, to }: Hours, at: number) => {
   return from < to ? minute >= from && minute < to : minute >= from || minute < to;
 };
 
+const offsetAt = (at: number) => new Date(at).getTimezoneOffset();
+
 /** When the hours next begin or end. */
-const nextTurn = ({ from, to }: Hours, at: number) => {
+const nextTurn = (hours: Hours, at: number) => {
   const today = new Date(at);
   const turns = [0, 1, 2].flatMap((day) =>
-    [from, to].map((minute) =>
+    [hours.from, hours.to].map((minute) =>
       new Date(today.getFullYear(), today.getMonth(), today.getDate() + day, 0, minute).getTime(),
     ),
   );
-  return Math.min(...turns.filter((turn) => turn > at));
+  const turn = Math.min(...turns.filter((moment) => moment > at));
+  // Around a change to or from summer time an hour comes twice or not at all,
+  // and `Date` names only one of the two. There the clock is read minute by minute.
+  if (offsetAt(at - DAY_MS) !== offsetAt(turn)) {
+    const is = isWithin(hours, at);
+    for (let next = (Math.floor(at / MINUTE_MS) + 1) * MINUTE_MS; next < turn; next += MINUTE_MS) {
+      if (isWithin(hours, next) !== is) {
+        return next;
+      }
+    }
+  }
+  return turn;
 };
 
 const recent = (speed: number | null, at: number | null) =>
@@ -131,7 +146,7 @@ const make = Effect.gen(function* makePace() {
       const { hours } = settings.limits;
       const filled = lane.filled();
       const line = lane.line();
-      let at = lane.since();
+      let at = Date.now();
       let left = bytes;
       for (let turn = 0; turn < MOST_TURNS; turn += 1) {
         const limit = limited ? limitAt(kind, at) : null;
@@ -144,7 +159,7 @@ const make = Effect.gen(function* makePace() {
         const end = at + (left / pace) * 1000;
         const next = limited && hours !== null ? nextTurn(hours, at) : end;
         if (end <= next) {
-          return Math.max(end, Date.now());
+          return end;
         }
         left -= ((next - at) / 1000) * pace;
         at = next;

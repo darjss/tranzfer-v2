@@ -73,6 +73,8 @@ const make = Effect.gen(function* makeLive() {
       job.inFlight = Math.max(job.inFlight + bytes, 0);
       changed();
     },
+    /** Bytes handed to the network that nobody confirmed yet. */
+    onTheirWay: (key: number) => jobs.get(key)?.inFlight ?? 0,
     pulse,
     show: (key: number, state: JobState) => {
       const job = of(key);

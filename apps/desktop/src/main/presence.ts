@@ -106,13 +106,22 @@ export const announce = (
   }
 };
 
-/** Tells the person about a delivery that was on time at the last look and no longer is. */
-export const announceLate = (before: readonly Job[], now: readonly Job[], open: () => void) => {
+/**
+ * Tells the person about a delivery that was on time at the last look and no longer
+ * is. After a start there was no last look, and the engine knows what was said before.
+ */
+export const announceLate = (
+  before: readonly Job[],
+  now: readonly Job[],
+  settled: boolean,
+  open: () => void,
+) => {
   const last = new Map(before.map((job) => [job.key, job]));
-  for (const { arrival, key, late, neededBy, state, title, ways } of now) {
+  for (const { arrival, key, late, neededBy, newlyLate, state, title, ways } of now) {
     const was = last.get(key);
     // Whoever chose this time just now sees the answer in the window.
-    if (!late || neededBy === null || was?.late !== false || was.neededBy !== neededBy) {
+    const isOld = was === undefined ? settled || !newlyLate : was.late || was.neededBy !== neededBy;
+    if (!late || neededBy === null || isOld) {
       continue;
     }
     if (JobState.guards.Done(state)) {

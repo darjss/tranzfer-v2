@@ -79,6 +79,11 @@ export class EngineRpc extends RpcGroup.make(
     stream: true,
     success: Schema.Union([ScanProgress, Scanned]),
   }),
+  // When files somebody picked would be done, asked again while the form is open.
+  Rpc.make("Quote", {
+    payload: Schema.Struct({ bytes: Schema.Finite, fileCount: Schema.Int }),
+    success: Picked.fields.arrival,
+  }),
   // Null when Tranzfer couldn't be asked.
   Rpc.make("ListPeople", { success: Schema.NullOr(Schema.Array(Person)) }),
   // Stores the job and starts it. It is safe from here on, online or not.

@@ -30,6 +30,8 @@ import { View } from "./view";
 import { isOurs } from "./window";
 
 const ONLINE_CHECK = "5 seconds";
+/** A promise in an open form ages, and a limit or another job can change it. */
+const QUOTE_AGAIN = "5 seconds";
 
 /** The OS's own dialog for files or folders. Empty when somebody closed it. */
 export const askPaths = (options: Electron.OpenDialogOptions) =>
@@ -200,6 +202,22 @@ export class Transfers extends Context.Service<
           ),
           Effect.catch(() => view.update({ draft: null })),
         );
+      const isSettled = (draft: Draft | null): draft is typeof Draft.cases.Ready.Type =>
+        draft !== null && Draft.guards.Ready(draft) && !draft.sending && draft.looking === null;
+      yield* Effect.gen(function* quoteAgain() {
+        const { draft } = yield* view.get;
+        if (isSettled(draft)) {
+          const { bytes, fileCount } = draft;
+          const arrival = yield* engine.call((client) => client.Quote({ bytes, fileCount }));
+          if ((yield* view.get).draft === draft) {
+            yield* view.update({ draft: { ...draft, arrival } });
+          }
+        }
+      }).pipe(
+        Effect.ignore({ log: "Debug" }),
+        Effect.repeat(Schedule.spaced(QUOTE_AGAIN)),
+        Effect.forkScoped,
+      );
       // The form stays while a project is looked at again, with what was ticked in it.
       const readAgain = (change: (help: ProjectHelp) => ProjectHelp) =>
         Effect.gen(function* readAgain() {
@@ -338,12 +356,7 @@ export class Transfers extends Context.Service<
         send: ({ approved, neededBy, onlyProject, people: chosen, retentionDays }) =>
           Effect.gen(function* send() {
             const { draft } = yield* view.get;
-            if (
-              draft === null ||
-              !Draft.guards.Ready(draft) ||
-              draft.sending ||
-              draft.looking !== null
-            ) {
+            if (!isSettled(draft)) {
               return;
             }
             const { help, paths } = yield* Ref.get(picked);

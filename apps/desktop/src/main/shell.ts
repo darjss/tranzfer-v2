@@ -216,7 +216,7 @@ export class Shell extends Context.Service<
         const { stage } = snapshot.cards;
         if (snapshot.jobs !== jobs || stage !== card) {
           announce(jobs, snapshot.jobs, settled, () => run(open));
-          announceLate(jobs, snapshot.jobs, () => run(open));
+          announceLate(jobs, snapshot.jobs, settled, () => run(open));
           announceCard(card, stage, () => run(open));
           keepAwake(
             snapshot.jobs,

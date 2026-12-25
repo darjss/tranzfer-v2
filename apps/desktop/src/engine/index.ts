@@ -101,7 +101,7 @@ const Handlers = EngineRpc.toLayer(
       Health: () => Effect.succeed({ schemaVersion: local.schemaVersion }),
       Inspect: ({ paths }) =>
         Effect.flatMap(inspect(paths), ({ bytes, files, skipped, title }) =>
-          Effect.map(jobs.quote(bytes), (arrival) => ({
+          Effect.map(jobs.quote(bytes, files.length), (arrival) => ({
             arrival,
             bytes,
             fileCount: files.length,
@@ -110,6 +110,7 @@ const Handlers = EngineRpc.toLayer(
           })),
         ),
       ListPeople: () => Effect.orElseSucceed(inbox.askPeople, () => null),
+      Quote: ({ bytes, fileCount }) => jobs.quote(bytes, fileCount),
       Restore: ({ session }) =>
         server.me(session).pipe(
           Effect.tap(local.remember),
@@ -132,7 +133,7 @@ const Handlers = EngineRpc.toLayer(
             scan(paths, help, (progress) => {
               Queue.offerUnsafe(queue, progress);
             }).pipe(
-              Effect.bind("arrival", ({ bytes }) => jobs.quote(bytes)),
+              Effect.bind("arrival", ({ bytes, fileCount }) => jobs.quote(bytes, fileCount)),
               Effect.tap((result) => Queue.offer(queue, result)),
               Effect.andThen(Queue.end(queue)),
             ),

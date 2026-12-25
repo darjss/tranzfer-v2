@@ -1,4 +1,4 @@
-import { partSize } from "@tranzfer/contracts";
+import { partCount, partSize } from "@tranzfer/contracts";
 import type { InboxDelivery, UserId } from "@tranzfer/contracts";
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
@@ -44,6 +44,8 @@ const WORTHWHILE_MS = 60_000;
 /** What decides when a job is done: how much is left, and whose turn it is. */
 interface Queued extends Pick<JobRow, "key" | "kind" | "rank"> {
   readonly left: number;
+  /** How many requests or files that is, each on a stream of its own. */
+  readonly pieces: number;
 }
 
 const isLate = (job: JobRow, arrival: number | null) => {
@@ -243,12 +245,16 @@ const make = Effect.gen(function* makeJobs() {
   // Adding up a job reads all its parts, so a report does it once.
   const added = (job: JobRow) => {
     const totals = store.totals(job);
+    const { key, kind, rank } = job;
+    // What is copied crosses no connection, so nobody waits for it here.
+    const unconfirmed = Math.max(totals.bytes - totals.confirmed - live.toCopy(key), 0);
+    const files = totals.fileCount - totals.filesDone;
     const queued: Queued = {
-      key: job.key,
-      kind: job.kind,
-      // What is copied crosses no connection, so nobody waits for it here.
-      left: Math.max(totals.bytes - totals.confirmed - live.toCopy(job.key), 0),
-      rank: job.rank,
+      key,
+      kind,
+      left: Math.max(unconfirmed - live.onTheirWay(key), 0),
+      pieces: kind === "upload" ? Math.max(files, partCount(unconfirmed)) : files,
+      rank,
     };
     return { job, queued, totals };
   };
@@ -264,21 +270,38 @@ const make = Effect.gen(function* makeJobs() {
     if (job.left === 0) {
       return 0;
     }
-    // A file that is being received keeps its stream to the end, so a download
-    // without one waits. Uploads take turns part by part.
-    const waits = job.kind === "download" && !pace.download.isServed(job.key);
-    return queue
-      .filter(({ key, kind }) => key !== job.key && kind === job.kind)
-      .reduce((total, other) => {
-        if (waits || other.rank > job.rank) {
-          return total + other.left;
-        }
+    const lane = pace[job.kind];
+    const streams = Math.max(lane.held(job.key), 1);
+    // With every piece on a stream it gets no more of them, however many others have.
+    const isLast = job.pieces <= streams;
+    const most = job.left / streams;
+    let ahead = 0;
+    let beside = 0;
+    // Going first doesn't stop the parts of others that are on their way.
+    let parts = 0;
+    let all = job.left;
+    for (const other of queue) {
+      if (other.key === job.key || other.kind !== job.kind) {
+        continue;
+      }
+      const held = lane.held(other.key);
+      all += other.left;
+      if (other.rank > job.rank) {
+        ahead += other.left;
+      } else if (isLast) {
+        beside += Math.min(other.left, most * Math.max(held, 1));
+      } else if (other.rank === job.rank) {
         // Side by side they move the same amount, until the smaller one is through.
-        const beside = Math.min(other.left, job.left);
-        // Going first doesn't stop the parts of others that are on their way.
-        const onTheirWay = pace[other.kind].held(other.key) * partSize(other.left);
-        return total + (other.rank < job.rank ? Math.min(beside, onTheirWay) : beside);
-      }, job.left);
+        beside += Math.min(other.left, job.left);
+      } else {
+        const rest = Math.max(held * partSize(other.left) - live.onTheirWay(other.key), 0);
+        parts += Math.min(other.left, job.left, rest);
+      }
+    }
+    if (isLast) {
+      beside = Math.min(beside, most * Math.max(lane.streams() - streams, 0));
+    }
+    return Math.min(Math.max(ahead + parts, lane.wait(job)) + job.left + beside, all);
   };
 
   /** What gets a late job done sooner, of the things a person can do here. */
@@ -308,6 +331,7 @@ const make = Effect.gen(function* makeJobs() {
     const work = workFor(queued, queue);
     const arrival = over ? null : pace.arrival(job.kind, work);
     const late = over ? job.late === 1 : isLate(job, arrival);
+    const newlyLate = late && job.late === 0;
     if (late !== (job.late === 1)) {
       store.setLate(job.key, late);
     }
@@ -320,6 +344,7 @@ const make = Effect.gen(function* makeJobs() {
       kind: job.kind,
       late,
       neededBy: job.needed_by,
+      newlyLate,
       people: job.sender === null ? job.people.map(({ name }) => name) : [job.sender],
       state: stateOf(job),
       title: job.title,
@@ -419,7 +444,7 @@ const make = Effect.gen(function* makeJobs() {
       ),
     link: (key: number) => withJob(key, (job) => Effect.succeed(job.link)),
     /** When an upload of this size would be done if it began now. */
-    quote: Effect.fn("Jobs.quote")(function* quote(bytes: number) {
+    quote: Effect.fn("Jobs.quote")(function* quote(bytes: number, files: number) {
       const principal = yield* session.principal;
       const jobs = Option.match(principal, {
         onNone: () => [],
@@ -428,7 +453,16 @@ const make = Effect.gen(function* makeJobs() {
       const queue = queueOf(jobs.filter(({ state }) => state === "active").map(added));
       return pace.arrival(
         "upload",
-        workFor({ key: 0, kind: "upload", left: bytes, rank: 0 }, queue),
+        workFor(
+          {
+            key: 0,
+            kind: "upload",
+            left: bytes,
+            pieces: Math.max(files, partCount(bytes)),
+            rank: 0,
+          },
+          queue,
+        ),
       );
     }),
     /**

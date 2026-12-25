@@ -102,6 +102,8 @@ export const Job = Schema.Struct({
   /** It won't be done by `neededBy`, by more than the estimate wobbles. */
   late: Schema.Boolean,
   neededBy: Schema.NullOr(Schema.Int),
+  /** True only in the report that first says it is late, which can be the first after a restart. */
+  newlyLate: Schema.Boolean,
   /** Who it is for, or the one it is from. Empty for a link alone. */
   people: Schema.Array(Schema.String),
   /** Of `confirmed`, what was copied and so never crossed this connection. */
