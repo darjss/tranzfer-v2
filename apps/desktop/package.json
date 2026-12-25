@@ -29,7 +29,6 @@
     "electron": "45.8.2",
     "electron-builder": "26.18.0",
     "solid-js": "catalog:",
-    "typescript": "catalog:",
     "vite": "catalog:",
     "vite-plus": "catalog:"
   },

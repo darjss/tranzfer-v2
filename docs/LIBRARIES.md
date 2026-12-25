@@ -17,7 +17,9 @@ Read `node_modules/effect/AGENTS.md`, then the examples in `node_modules/effect/
 
 Types are the flat `node_modules/effect/dist/*.d.ts` (there is no `dist/dts`); sources are in `node_modules/effect/src`. Subpath modules are `effect/rpc`, `effect/http`, `effect/sql`, `effect/cli`, `effect/observability`, `effect/encoding/Base64Url` and `effect/encoding/Hex`.
 
-Other packages: `@effect/platform-node` in `apps/api`, `@effect/sql-d1` in `packages/db` and `@effect/vitest` for tests, all on the catalog's `effect` version. `@effect/tsgo` 0.48.1 is the typecheck and language service, set under `plugins` in each `tsconfig.json`; its rules are listed in `node_modules/@effect/tsgo/README.md`.
+Other packages: `@effect/platform-node` in `apps/api`, `@effect/sql-d1` in `packages/db` and `@effect/vitest` for tests, all on the catalog's `effect` version.
+
+`vp check` type-checks and runs the type-aware rules on tsrs, the Rust port of TypeScript 7 that Vite+ bundles. Despite its name, `@effect/tsgo` is where the `effecttsgo/*` rules and presets come from (listed in `node_modules/@effect/tsgo/README.md`). The root `prepare` script copies its Effect-patched tsrs and Oxlint over the stock ones. The same README lists the tsrs and Oxlint versions it supports, so bump it together with `vite-plus`, `oxlint` and `@oxlint/plugins`. An Effect mistake can show up twice: as `effecttsgo(...)`, and as `typescript(TS377xxx)` from the language-service plugin in `tsconfig.json`. `vp check` reports only on files Oxlint lints; `effect-tsgo tsrs --noEmit` checks a whole program.
 
 Names that moved since 4.0.0-rc. The old form fails or does not exist.
 
@@ -42,7 +44,7 @@ Names that moved since 4.0.0-rc. The old form fails or does not exist.
 - `Effect.promise` turns a rejection into a defect, and `Effect.ignore` does not catch defects. Use `Effect.tryPromise` with a handler when the promise can reject.
 - `ConfigProvider.fromEnv` treats an empty string as missing, so `Config.option(Config.String("X"))` is `None` for `X=`. Pass `preserveEmptyStrings: true` to keep it, as Alchemy's Worker runtime provider does.
 - In `Effect.gen`, write `return yield* new MyError(...)` and make every branch return a value. That satisfies both the `missingReturnYieldStar` check and the `consistent-return` lint.
-- `strictEffectProvide` flags `Effect.provide` outside an entry point. The 19 warnings in `vp check` are entry points and tests. Do not add more.
+- `strictEffectProvide` flags `Effect.provide` outside an entry point. `lint.config.ts` turns it off where layers are meant to be provided.
 - Row defaults such as `createdAt` come from SQL `unixepoch`, which `TestClock` does not move. Pass times from `Clock.currentTimeMillis` when a test compares against them.
 - Run scratch scripts inside a workspace so they resolve the pinned `effect`. From `/tmp`, bun picked up another copy and failed with missing exports.
 

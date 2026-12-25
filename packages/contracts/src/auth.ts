@@ -14,13 +14,16 @@ export const Principal = Schema.Struct({
 });
 export type Principal = typeof Principal.Type;
 
-export class Unauthorized extends Schema.TaggedError<Unauthorized>()("Unauthorized", {}) {}
+export class Unauthorized extends Schema.TaggedError<
+  Unauthorized,
+  { readonly brand: unique symbol }
+>()("Unauthorized", {}) {}
 
 /** The session store failed, so whether the caller is signed in is unknown. */
-export class AuthenticationUnavailable extends Schema.TaggedError<AuthenticationUnavailable>()(
-  "AuthenticationUnavailable",
-  {},
-) {}
+export class AuthenticationUnavailable extends Schema.TaggedError<
+  AuthenticationUnavailable,
+  { readonly brand: unique symbol }
+>()("AuthenticationUnavailable", {}) {}
 
 export class CurrentPrincipal extends Context.Service<CurrentPrincipal, Principal>()(
   "tranzfer/CurrentPrincipal",

@@ -34,14 +34,23 @@ export const DownloadEvent = Schema.Literals(["started", "saved"]);
 export type DownloadEvent = typeof DownloadEvent.Type;
 
 /** Unknown, revoked, cancelled and bad-signature links all look the same. */
-export class LinkNotFound extends Schema.TaggedError<LinkNotFound>()("LinkNotFound", {}) {}
+export class LinkNotFound extends Schema.TaggedError<
+  LinkNotFound,
+  { readonly brand: unique symbol }
+>()("LinkNotFound", {}) {}
 
-export class LinkNotReady extends Schema.TaggedError<LinkNotReady>()("LinkNotReady", {
+export class LinkNotReady extends Schema.TaggedError<
+  LinkNotReady,
+  { readonly brand: unique symbol }
+>()("LinkNotReady", {
   senderName: Schema.String,
   title: Schema.String,
 }) {}
 
-export class LinkExpired extends Schema.TaggedError<LinkExpired>()("LinkExpired", {
+export class LinkExpired extends Schema.TaggedError<
+  LinkExpired,
+  { readonly brand: unique symbol }
+>()("LinkExpired", {
   expiredAt: Schema.DateFromString,
   title: Schema.String,
 }) {}
@@ -54,11 +63,17 @@ export const LinkPassword = Schema.String.check(
 );
 
 /** The link has a password and the request carried no valid unlock. Names the sender, never the files. */
-export class LinkLocked extends Schema.TaggedError<LinkLocked>()("LinkLocked", {
-  senderName: Schema.String,
-}) {}
+export class LinkLocked extends Schema.TaggedError<LinkLocked, { readonly brand: unique symbol }>()(
+  "LinkLocked",
+  {
+    senderName: Schema.String,
+  },
+) {}
 
-export class WrongPassword extends Schema.TaggedError<WrongPassword>()("WrongPassword", {}) {}
+export class WrongPassword extends Schema.TaggedError<
+  WrongPassword,
+  { readonly brand: unique symbol }
+>()("WrongPassword", {}) {}
 
 /** Proof of a right password, scoped to one link and good until `expiresAt`. */
 export const Unlocked = Schema.Struct({

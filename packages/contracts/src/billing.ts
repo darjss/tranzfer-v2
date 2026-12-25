@@ -78,7 +78,10 @@ export const rateLimits = {
 >;
 
 /** Over one of `rateLimits`; the same request works again after `retryAfterSeconds`. */
-export class RateLimited extends Schema.TaggedError<RateLimited>()("RateLimited", {
+export class RateLimited extends Schema.TaggedError<
+  RateLimited,
+  { readonly brand: unique symbol }
+>()("RateLimited", {
   limit: RateLimitName,
   retryAfterSeconds: Schema.Int,
 }) {}
@@ -120,7 +123,10 @@ export const BillingSummary = Schema.Struct({
 export type BillingSummary = typeof BillingSummary.Type;
 
 /** The delivery would push the sender's active transfer space past the plan limit. */
-export class OverPlanLimit extends Schema.TaggedError<OverPlanLimit>()("OverPlanLimit", {
+export class OverPlanLimit extends Schema.TaggedError<
+  OverPlanLimit,
+  { readonly brand: unique symbol }
+>()("OverPlanLimit", {
   limitBytes: Schema.Int,
   plan: PlanId,
   requestedBytes: Schema.Int,
@@ -128,20 +134,24 @@ export class OverPlanLimit extends Schema.TaggedError<OverPlanLimit>()("OverPlan
 }) {}
 
 /** The plan does not keep links that long. */
-export class RetentionNotInPlan extends Schema.TaggedError<RetentionNotInPlan>()(
-  "RetentionNotInPlan",
-  { maxRetentionDays: RetentionDays, plan: PlanId, requestedDays: RetentionDays },
-) {}
+export class RetentionNotInPlan extends Schema.TaggedError<
+  RetentionNotInPlan,
+  { readonly brand: unique symbol }
+>()("RetentionNotInPlan", {
+  maxRetentionDays: RetentionDays,
+  plan: PlanId,
+  requestedDays: RetentionDays,
+}) {}
 
 /**
  * Checkout or the billing portal can't open. `notOpen`: this stage doesn't
  * sell paid plans yet (docs/PRODUCT.md), so retrying won't help. `provider`:
  * Polar could not be reached or refused the request.
  */
-export class BillingUnavailable extends Schema.TaggedError<BillingUnavailable>()(
-  "BillingUnavailable",
-  { reason: Schema.Literals(["notOpen", "provider"]) },
-) {}
+export class BillingUnavailable extends Schema.TaggedError<
+  BillingUnavailable,
+  { readonly brand: unique symbol }
+>()("BillingUnavailable", { reason: Schema.Literals(["notOpen", "provider"]) }) {}
 
 /** A paid plan an access code gives for free until `endsAt`. */
 export const PlanGrant = Schema.Struct({ endsAt: Schema.DateFromString, plan: PaidPlanId });
@@ -158,7 +168,9 @@ export const AccessCodeInput = Schema.String.check(
  * The code gave nothing. `unknown`: no such code. `expired`: past its last
  * day. `usedUp`: every use is taken. `alreadyRedeemed`: this user has it.
  */
-export class AccessCodeRefused extends Schema.TaggedError<AccessCodeRefused>()(
-  "AccessCodeRefused",
-  { reason: Schema.Literals(["unknown", "expired", "usedUp", "alreadyRedeemed"]) },
-) {}
+export class AccessCodeRefused extends Schema.TaggedError<
+  AccessCodeRefused,
+  { readonly brand: unique symbol }
+>()("AccessCodeRefused", {
+  reason: Schema.Literals(["unknown", "expired", "usedUp", "alreadyRedeemed"]),
+}) {}

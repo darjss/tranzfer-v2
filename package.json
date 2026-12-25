@@ -18,21 +18,19 @@
     "check": "vp check",
     "plan:production": "vp run --filter @tranzfer/infra plan:production",
     "deploy:production": "vp run --filter @tranzfer/infra deploy:production",
-    "prepare": "vp config && effect-tsgo patch --oxlint"
+    "prepare": "vp config && effect-tsgo patch --no-typescript --oxlint --tsrs"
   },
   "devDependencies": {
     "@effect/sql-d1": "catalog:",
     "@effect/sql-sqlite-do": "catalog:",
-    "@effect/tsgo": "0.51.1",
+    "@effect/tsgo": "0.80.0",
     "@effect/vitest": "catalog:",
-    "@oxlint/plugins": "1.85.0",
+    "@oxlint/plugins": "1.99.0",
     "@types/node": "catalog:",
     "effect": "catalog:",
-    "eslint-plugin-solid": "0.18.1",
-    "oxlint": "1.85.0",
-    "oxlint-tsgolint": "7.0.2003",
+    "eslint-plugin-solid": "0.20.1",
+    "oxlint": "1.99.0",
     "portless": "0.15.7",
-    "typescript": "catalog:",
     "vite": "catalog:",
     "vite-plus": "catalog:"
   },

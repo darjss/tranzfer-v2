@@ -104,12 +104,12 @@ export const scenario = (
             );
             if (Option.isSome(page)) {
               shot += 1;
-              yield* Effect.tryPromise(
+              yield* Effect.promise(
                 async () =>
                   await page.value.screenshot({
                     path: path.join(dir, `${String(shot).padStart(2, "0")}-${label}.png`),
                   }),
-              ).pipe(Effect.ignore({ log: true }));
+              ).pipe(Effect.ignoreCause({ log: true }));
             }
           });
 

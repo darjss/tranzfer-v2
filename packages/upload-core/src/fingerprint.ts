@@ -1,4 +1,5 @@
 import * as Effect from "effect/Effect";
+import { deviceFailed } from "./failure";
 
 /**
  * A local file read by range. A browser `File` is one. Node must not pass
@@ -27,17 +28,20 @@ const hexOf = (digest: ArrayBuffer) =>
  * Sampled, not full integrity (RELIABILITY.md: file identity).
  */
 export const fingerprint = (file: FileSource) =>
-  Effect.tryPromise(async () => {
-    const parts: ReturnType<FileSource["slice"]>[] = [];
-    if (file.size <= SMALL_FILE) {
-      parts.push(file.slice(0, file.size));
-    } else {
-      for (let i = 0; i < SAMPLES; i += 1) {
-        const offset = Math.floor((i * (file.size - SAMPLE)) / (SAMPLES - 1));
-        parts.push(file.slice(offset, offset + SAMPLE));
+  Effect.tryPromise({
+    catch: deviceFailed,
+    try: async () => {
+      const parts: ReturnType<FileSource["slice"]>[] = [];
+      if (file.size <= SMALL_FILE) {
+        parts.push(file.slice(0, file.size));
+      } else {
+        for (let i = 0; i < SAMPLES; i += 1) {
+          const offset = Math.floor((i * (file.size - SAMPLE)) / (SAMPLES - 1));
+          parts.push(file.slice(offset, offset + SAMPLE));
+        }
       }
-    }
-    const bytes = await Promise.all(parts.map(async (part) => await part.arrayBuffer()));
-    const digest = await crypto.subtle.digest("SHA-256", await new Blob(bytes).arrayBuffer());
-    return { sha256: hexOf(digest), version: 1 as const };
+      const bytes = await Promise.all(parts.map(async (part) => await part.arrayBuffer()));
+      const digest = await crypto.subtle.digest("SHA-256", await new Blob(bytes).arrayBuffer());
+      return { sha256: hexOf(digest), version: 1 as const };
+    },
   });

@@ -1,3 +1,4 @@
+import { deviceFailed } from "@tranzfer/upload-core";
 import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
@@ -57,9 +58,11 @@ export const SaveAll = (props: {
   const start = async (picker: NonNullable<Window["showDirectoryPicker"]>) => {
     if (folder === undefined) {
       const picked = await runtime.runPromiseExit(
-        Effect.tryPromise(
-          async () => await picker({ id: "tranzfer", mode: "readwrite", startIn: "downloads" }),
-        ),
+        Effect.tryPromise({
+          catch: deviceFailed,
+          try: async () =>
+            await picker({ id: "tranzfer", mode: "readwrite", startIn: "downloads" }),
+        }),
       );
       // Closing the picker rejects with AbortError; there is nothing to say.
       if (Exit.isFailure(picked)) {

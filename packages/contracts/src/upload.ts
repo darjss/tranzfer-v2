@@ -61,16 +61,25 @@ export const SignedUrl = Schema.Struct({
 export type SignedUrl = typeof SignedUrl.Type;
 
 /** The request or the stored object does not fit the transfer. */
-export class InvalidUpload extends Schema.TaggedError<InvalidUpload>()("InvalidUpload", {}) {}
+export class InvalidUpload extends Schema.TaggedError<
+  InvalidUpload,
+  { readonly brand: unique symbol }
+>()("InvalidUpload", {}) {}
 
 /** The object is not visible in storage yet; finalize can be retried. */
-export class NotUploaded extends Schema.TaggedError<NotUploaded>()("NotUploaded", {}) {}
+export class NotUploaded extends Schema.TaggedError<
+  NotUploaded,
+  { readonly brand: unique symbol }
+>()("NotUploaded", {}) {}
 
 /** The transfer or its delivery was cancelled or has finished. */
-export class UploadClosed extends Schema.TaggedError<UploadClosed>()("UploadClosed", {}) {}
+export class UploadClosed extends Schema.TaggedError<
+  UploadClosed,
+  { readonly brand: unique symbol }
+>()("UploadClosed", {}) {}
 
 /** Object storage failed; the call is safe to retry. */
-export class StorageUnavailable extends Schema.TaggedError<StorageUnavailable>()(
-  "StorageUnavailable",
-  {},
-) {}
+export class StorageUnavailable extends Schema.TaggedError<
+  StorageUnavailable,
+  { readonly brand: unique symbol }
+>()("StorageUnavailable", {}) {}

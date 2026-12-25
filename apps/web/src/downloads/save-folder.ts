@@ -6,6 +6,7 @@ import type {
   LinkAccess,
   SharedFile,
 } from "@tranzfer/contracts";
+import { deviceFailed } from "@tranzfer/upload-core";
 import * as Arr from "effect/Array";
 import * as Data from "effect/Data";
 import * as Effect from "effect/Effect";
@@ -115,9 +116,12 @@ const idb = () => (store ??= createStore("tranzfer-saves", "folders"));
 
 // Best effort. Without the record a second save makes copies, never a mix-up.
 const recall = (key: string, root: Folder) =>
-  Effect.tryPromise(async () => {
-    const found = await get<Remembered>(key, idb());
-    return found !== undefined && (await root.isSameEntry(found.root)) ? found.names : undefined;
+  Effect.tryPromise({
+    catch: deviceFailed,
+    try: async () => {
+      const found = await get<Remembered>(key, idb());
+      return found !== undefined && (await root.isSameEntry(found.root)) ? found.names : undefined;
+    },
   }).pipe(
     Effect.catch((error) => Effect.logWarning("save folder recall failed", error)),
     Effect.map((names) => names ?? new Map<string, string>()),
@@ -165,8 +169,11 @@ const nameFiles = Effect.fn("SaveFolder.names")(function* nameFiles(
     names.set(path, name);
     targets.push(target);
   }
-  yield* Effect.tryPromise(async () => {
-    await set(key, { names, root } satisfies Remembered, idb());
+  yield* Effect.tryPromise({
+    catch: deviceFailed,
+    try: async () => {
+      await set(key, { names, root } satisfies Remembered, idb());
+    },
   }).pipe(Effect.catch((error) => Effect.logWarning("save folder remember failed", error)));
   return targets;
 });

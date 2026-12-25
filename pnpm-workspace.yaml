@@ -4,8 +4,8 @@ packages:
   - infra
   - packages/*
 catalog:
-  vite: npm:@voidzero-dev/vite-plus-core@1.0.0
-  vite-plus: 1.0.0
+  vite: npm:@voidzero-dev/vite-plus-core@8.4.5000
+  vite-plus: 1.12.0
   solid-js: 2.0.6
   "@solidjs/web": 2.0.6
   "@solidjs/diagnostics": 2.0.6
@@ -14,9 +14,8 @@ catalog:
   "@effect/vitest": 4.2.2
   "@effect/sql-d1": 4.2.2
   "@effect/sql-sqlite-do": 4.2.2
-  # vite-plus 1.0.0 bundles vitest 5.0.1. A second copy splits the test runner.
-  vitest: 5.0.1
-  typescript: 7.0.2
+  # vite-plus 1.12.0 bundles vitest 5.1.2. A second copy splits the test runner.
+  vitest: 5.1.2
   "@types/node": 26.6.4
   "@cloudflare/workers-types": 5.20261006.1
   drizzle-orm: 1.0.0-rc.5-ab785fc
@@ -39,3 +38,14 @@ allowBuilds:
   core-js: false
 patchedDependencies:
   "@uppy/aws-s3@6.2.2": patches/@uppy__aws-s3@6.2.2.patch
+# 0.80.0 came out on 2026-12-24, under pnpm's one-day minimum age. It is the first
+# release that supports Oxlint 1.99. Delete this list on the next bump.
+minimumReleaseAgeExclude:
+  - "@effect/tsgo-darwin-arm64@0.80.0"
+  - "@effect/tsgo-darwin-x64@0.80.0"
+  - "@effect/tsgo-linux-arm64@0.80.0"
+  - "@effect/tsgo-linux-arm@0.80.0"
+  - "@effect/tsgo-linux-x64@0.80.0"
+  - "@effect/tsgo-win32-arm64@0.80.0"
+  - "@effect/tsgo-win32-x64@0.80.0"
+  - "@effect/tsgo@0.80.0"

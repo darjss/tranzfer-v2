@@ -10,6 +10,7 @@ import type {
   RetentionDays,
 } from "@tranzfer/contracts";
 import {
+  deviceFailed,
   fingerprint,
   isTransientUploadError,
   partBytes,
@@ -384,28 +385,31 @@ const make = Effect.gen(function* makeUploads() {
       // All or nothing: the delivery exists, but if any file can't be queued
       // none will upload. Drop what landed and cancel the delivery, so no row
       // is left whose Retry has no file behind it.
-      yield* Effect.try(() => {
-        for (const { file, path } of files) {
-          const transfer = byPath.get(path);
-          if (transfer === undefined) {
-            continue;
+      yield* Effect.try({
+        catch: deviceFailed,
+        try: () => {
+          for (const { file, path } of files) {
+            const transfer = byPath.get(path);
+            if (transfer === undefined) {
+              continue;
+            }
+            patchTransfer(transfer.id, { phase: "queued" });
+            claim(transfer.id);
+            ledger.entry(transfer.id, transfer.objectKey).token = token;
+            const fileId = uppy.addFile({
+              data: file,
+              meta: {
+                deliveryId: delivery.id,
+                objectKey: transfer.objectKey,
+                relativePath: transfer.objectKey,
+                transferId: transfer.id,
+              },
+              name: file.name,
+              type: file.type,
+            });
+            added.push({ fileId, size: transfer.size, transferId: transfer.id });
           }
-          patchTransfer(transfer.id, { phase: "queued" });
-          claim(transfer.id);
-          ledger.entry(transfer.id, transfer.objectKey).token = token;
-          const fileId = uppy.addFile({
-            data: file,
-            meta: {
-              deliveryId: delivery.id,
-              objectKey: transfer.objectKey,
-              relativePath: transfer.objectKey,
-              transferId: transfer.id,
-            },
-            name: file.name,
-            type: file.type,
-          });
-          added.push({ fileId, size: transfer.size, transferId: transfer.id });
-        }
+        },
       }).pipe(
         Effect.catch((error) =>
           Effect.gen(function* dropQueued() {
