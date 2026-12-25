@@ -101,6 +101,29 @@ export const rereadWhenSettled = (
   );
 };
 
+// What a cancel did to the link depends on whether the delivery had it.
+const cancelledWords = (before: Delivery | undefined, after: Delivery) => {
+  if (after.replacement?.status === "ready") {
+    return {
+      description: `The link keeps serving version ${after.version + 1}.`,
+      title: `Version ${after.version} deleted`,
+    };
+  }
+  if (before?.status === "open" && before.previous !== null) {
+    return {
+      description:
+        before.previous.status === "ready"
+          ? `The link keeps serving version ${before.version - 1}.`
+          : "The link is as it was before you sent it.",
+      title: `Version ${before.version} cancelled`,
+    };
+  }
+  return {
+    description: "The link stopped working and the files are being deleted.",
+    title: "Delivery cancelled",
+  };
+};
+
 /**
  * The sender's deliveries and the actions that change them. Each action
  * resolves to a problem to show, or undefined when it went through.
@@ -172,7 +195,10 @@ export const createDeliveries = (runtime: ManagedRuntime.ManagedRuntime<AppServi
       const created = exit.value;
       sent.set(created.id, began);
       setDeliveries((list) => {
-        const old = list.findIndex((delivery) => delivery.id === revives?.id);
+        // A live one stays up until the new version is whole.
+        const old = list.findIndex(
+          (delivery) => delivery.id === revives?.id && delivery.status === "expired",
+        );
         if (old !== -1) {
           list.splice(old, 1);
         }
@@ -186,6 +212,8 @@ export const createDeliveries = (runtime: ManagedRuntime.ManagedRuntime<AppServi
 
   /** Resolves to a problem to show, or undefined once the delivery is cancelled. */
   const cancel = action(async function* cancel(deliveryId: DeliveryId) {
+    const found = deliveries.find((delivery) => delivery.id === deliveryId);
+    const before = found && { ...found };
     setDeliveries((list) => {
       // Write the fields a cancel changes, not a whole new row, so the
       // server's answer settles to the same values instead of replacing them.
@@ -201,14 +229,11 @@ export const createDeliveries = (runtime: ManagedRuntime.ManagedRuntime<AppServi
     const exit = await runtime.runPromiseExit(Uploads.use((uploads) => uploads.cancel(deliveryId)));
     yield;
     const failure = Exit.isFailure(exit) ? appError(exit.cause).message : undefined;
-    if (failure === undefined) {
+    if (Exit.isSuccess(exit)) {
       void refresh(deliveries);
       void refresh(billing);
       const { toaster } = await import("../ui/Toasts");
-      toaster.success({
-        description: "The link stopped working and the files are being deleted.",
-        title: "Delivery cancelled",
-      });
+      toaster.success(cancelledWords(before, exit.value));
     }
     return failure;
   });

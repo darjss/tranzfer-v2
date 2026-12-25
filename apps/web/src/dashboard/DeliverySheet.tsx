@@ -35,11 +35,32 @@ function Details(props: {
   const [problem, setProblem] = createSignal<string>();
   const shareable = () => props.delivery.status === "open" || props.delivery.status === "ready";
 
+  const uploadingNext = () => props.delivery.replacement?.status === "open";
+  // The version before this one, while it still has files.
+  const kept = () =>
+    props.delivery.previous?.status === "ready" ? props.delivery.previous : undefined;
+  // Files someone else uploaded aren't the sender's to pick again.
+  const replaceable = () =>
+    props.delivery.replacement === null &&
+    (props.delivery.status === "expired" ||
+      (props.delivery.status === "ready" && props.delivery.uploader === null));
+  const cancelWarning = () => {
+    if (uploadingNext()) {
+      return `Cancel it? The link stops working until version ${props.delivery.version + 1} is uploaded, and these files are deleted.`;
+    }
+    if (props.delivery.status === "open" && props.delivery.previous !== null) {
+      return kept() === undefined
+        ? "Cancel it? The upload stops and the link stays as it was."
+        : `Cancel it? The upload stops and the link keeps serving version ${props.delivery.version - 1}.`;
+    }
+    return "Cancel it? Uploads stop, the link stops working and the files are deleted.";
+  };
+
   // The action moves the delivery to cancelled at once; only a failure
   // comes back here, and the optimistic move reverts on its own.
-  const cancel = async () => {
+  const cancel = async (deliveryId: DeliveryId) => {
     setProblem(undefined);
-    const failure = await props.cancel(props.delivery.id);
+    const failure = await props.cancel(deliveryId);
     if (failure === undefined) {
       setConfirming(false);
     } else {
@@ -122,8 +143,40 @@ function Details(props: {
       />
 
       {/* Keyed, so a pick for one delivery never shows under another. */}
-      <Show when={props.delivery.status === "expired" && props.delivery.id} keyed>
+      <Show when={replaceable() && props.delivery.id} keyed>
         {(_id) => <ReviveLink delivery={props.delivery} revival={props.revival} />}
+      </Show>
+
+      <Show when={uploadingNext()}>
+        <section class={sheetBlock}>
+          <h3 class={sheetHeading}>Version {props.delivery.version + 1} is uploading</h3>
+          <p class={css({ color: "ink/80", mt: "2", textStyle: "sm" })}>
+            It takes over this link when every file is in. To send something else instead, cancel it
+            first.
+          </p>
+        </section>
+      </Show>
+
+      <Show when={props.delivery.status === "ready" ? kept() : undefined}>
+        {(previous) => (
+          <section class={sheetBlock}>
+            <h3 class={sheetHeading}>Version {props.delivery.version - 1}</h3>
+            <p class={css({ color: "ink/80", mb: "3", mt: "2", textStyle: "sm" })}>
+              The link no longer serves it. We keep its files until{" "}
+              <Show when={previous().expiresAt}>{(expiresAt) => sentAt(expiresAt())}</Show> so
+              downloads under way can finish, and until then they count toward your space.
+            </p>
+            <Button
+              onClick={() => {
+                void cancel(previous().id);
+              }}
+              size="xs"
+              variant="outline"
+            >
+              Delete them now
+            </Button>
+          </section>
+        )}
       </Show>
 
       <section class={sheetBlock}>
@@ -162,7 +215,9 @@ function Details(props: {
         </div>
         <Show when={props.delivery.status === "open"}>
           <p class={css({ color: "mut", mt: "2", textStyle: "sm" })}>
-            Share it now. It starts working once every file is finished.
+            {kept() === undefined
+              ? "Share it now. It starts working once every file is finished."
+              : `It serves version ${props.delivery.version - 1} until every file of this one is finished. A password you set applies right away.`}
           </p>
         </Show>
         <Show when={shareable()}>
@@ -197,13 +252,11 @@ function Details(props: {
               </Button>
             }
           >
-            <p class={css({ fontWeight: "medium", textStyle: "sm" })}>
-              Cancel it? Uploads stop, the link stops working and the files are deleted.
-            </p>
+            <p class={css({ fontWeight: "medium", textStyle: "sm" })}>{cancelWarning()}</p>
             <div class={css({ display: "flex", flexWrap: "wrap", gap: "2.5", mt: "3" })}>
               <Button
                 onClick={() => {
-                  void cancel();
+                  void cancel(props.delivery.id);
                 }}
                 size="sm"
                 variant="danger"
@@ -348,6 +401,7 @@ export function DeliverySheet(props: {
                   </Show>{" "}
                   · kept {delivery().retentionDays}{" "}
                   {delivery().retentionDays === 1 ? "day" : "days"} after upload
+                  {delivery().version > 1 ? ` · version ${delivery().version}` : ""}
                 </p>
               </div>
               <button

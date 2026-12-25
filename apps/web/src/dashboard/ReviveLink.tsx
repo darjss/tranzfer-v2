@@ -9,7 +9,7 @@ import { appError } from "../api/errors";
 import { retryTransport } from "../api/retry";
 import { RuntimeContext } from "../api/solid-effect";
 import { Button } from "../ui/Button";
-import { compareToSent } from "../uploads/compare";
+import { asNextVersion, compareToSent } from "../uploads/compare";
 import type { Difference } from "../uploads/compare";
 import { chosenFiles } from "../uploads/files";
 import type { ChosenFile } from "../uploads/files";
@@ -41,9 +41,11 @@ export interface LinkRevival {
 }
 
 /**
- * Who asked for an expired delivery again, and the way to bring its link back:
- * the sender picks the files, they are compared with what the link held, and
- * anything different is listed before a byte is sent.
+ * The way to put other files behind a delivery's link. For a live one that is
+ * a new version, and only files the pick leaves out need a yes. For an expired
+ * one it brings the link back, beside who asked for that: the pick is compared
+ * with what the link held, and anything different is listed before a byte is
+ * sent.
  */
 export function ReviveLink(props: { delivery: Delivery; revival: LinkRevival }) {
   const runtime = useContext(RuntimeContext);
@@ -57,18 +59,22 @@ export function ReviveLink(props: { delivery: Delivery; revival: LinkRevival }) 
       ? props.revival.maxRetentionDays
       : props.delivery.retentionDays;
   const busy = () => checking() !== undefined || sending();
+  const live = () => props.delivery.status === "ready";
+  const next = () => props.delivery.version + 1;
 
   // Takes the delivery the files were compared with: the sheet can move on to
   // another one while they are being hashed.
   const send = async (delivery: Delivery, chosen: readonly ChosenFile[], lasts: RetentionDays) => {
     setSending(true);
     const { revival } = props;
-    // It reaches the people it was for who never got it all, if they are still
-    // connected.
+    const newVersion = delivery.status === "ready";
+    // A new version reaches everyone it was for who is still connected. The
+    // same files again reach only those who never got them all.
     const recipients = delivery.recipients
       .filter(
         ({ id, status }) =>
-          status !== "received" && revival.connected.some((person) => person.id === id),
+          (newVersion || status !== "received") &&
+          revival.connected.some((person) => person.id === id),
       )
       .map(({ id }) => id);
     const failure = await revival.send(chosen, lasts, recipients, delivery);
@@ -78,10 +84,17 @@ export function ReviveLink(props: { delivery: Delivery; revival: LinkRevival }) 
       return;
     }
     const { toaster } = await import("../ui/Toasts");
-    toaster.success({
-      description: "The same link starts working when every file is uploaded.",
-      title: "Bringing the link back",
-    });
+    toaster.success(
+      newVersion
+        ? {
+            description: `The link keeps serving version ${delivery.version} until every file is uploaded.`,
+            title: `Sending version ${delivery.version + 1}`,
+          }
+        : {
+            description: "The same link starts working when every file is uploaded.",
+            title: "Bringing the link back",
+          },
+    );
   };
 
   const picked = async (fromDisk: readonly File[]) => {
@@ -91,9 +104,18 @@ export function ReviveLink(props: { delivery: Delivery; revival: LinkRevival }) 
     }
     setProblem(undefined);
     setCompared(undefined);
-    setChecking({ checked: 0, total: 0 });
     const { delivery } = props;
     const lasts = days();
+    if (delivery.status === "ready") {
+      const version = asNextVersion(delivery.transfers, chosen);
+      if (version.differences.length === 0) {
+        await send(delivery, version.files, lasts);
+      } else {
+        setCompared(version);
+      }
+      return;
+    }
+    setChecking({ checked: 0, total: 0 });
     // Every byte is hashed, which takes minutes for a big file, so the block
     // says how far it is. It is still far quicker than the upload after it.
     const exit = await runtime.runPromiseExit(
@@ -162,11 +184,21 @@ export function ReviveLink(props: { delivery: Delivery; revival: LinkRevival }) 
           textStyle: "sm",
         })}
       >
-        Bring the link back
+        {live() ? "Send a new version" : "Bring the link back"}
       </h3>
       <p class={css({ color: "ink/80", mt: "2", textStyle: "sm" })}>
-        We deleted the files when the link expired, so pick them again. The same link then works for{" "}
-        {days()} {days() === 1 ? "day" : "days"} once they're uploaded.
+        <Show
+          when={live()}
+          fallback="We deleted the files when the link expired, so pick them again. The same link then works for"
+        >
+          Pick all the files again, changed or not. Ones that haven't changed aren't uploaded twice.
+          The link keeps serving version {props.delivery.version} until version {next()} is
+          complete, then works for
+        </Show>{" "}
+        {days()} {days() === 1 ? "day" : "days"}
+        {live()
+          ? ". Both count toward your space until a day after that."
+          : " once they're uploaded."}
       </p>
       <Show
         when={compared()}
@@ -183,7 +215,9 @@ export function ReviveLink(props: { delivery: Delivery; revival: LinkRevival }) 
         {(pick) => (
           <div class={css({ mt: "4", textStyle: "sm" })} role="alert">
             <p class={css({ color: "rust", fontWeight: "medium" })}>
-              This isn't exactly what the link held.
+              {live()
+                ? `Version ${next()} will hold only what you picked.`
+                : "This isn't exactly what the link held."}
             </p>
             <ul class={css({ listStyle: "none", mt: "2" })}>
               <For each={pick().differences.slice(0, SHOWN)}>
@@ -211,7 +245,8 @@ export function ReviveLink(props: { delivery: Delivery; revival: LinkRevival }) 
                   }}
                   size="sm"
                 >
-                  Send {files(pick().files.length)} under this link
+                  Send {files(pick().files.length)}{" "}
+                  {live() ? `as version ${next()}` : "under this link"}
                 </Button>
               </Show>
               <Button

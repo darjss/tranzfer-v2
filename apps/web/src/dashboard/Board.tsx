@@ -54,7 +54,7 @@ const slot = css({ alignItems: "center", display: "flex", gap: "2", pos: "relati
  */
 function StartOver(props: {
   cancel: (deliveryId: DeliveryId) => Promise<string | undefined>;
-  deliveryId: DeliveryId;
+  delivery: Delivery;
   sendAgain: () => void;
 }) {
   const [confirming, setConfirming] = createSignal(false);
@@ -64,7 +64,7 @@ function StartOver(props: {
   const startOver = async () => {
     setProblem(undefined);
     props.sendAgain();
-    const failure = await props.cancel(props.deliveryId);
+    const failure = await props.cancel(props.delivery.id);
     if (failure === undefined) {
       setConfirming(false);
     } else {
@@ -99,7 +99,9 @@ function StartOver(props: {
         >
           <Show when={confirming()}>
             <span class={css({ fontWeight: "medium", textStyle: "sm", w: "full" })}>
-              Cancel this delivery and pick the files again? Its link stops working.
+              {props.delivery.previous === null
+                ? "Cancel this delivery and pick the files again? Its link stops working."
+                : "Cancel this version and pick the files again? The link stays as it was."}
             </span>
             <Button
               onClick={() => {
@@ -238,6 +240,7 @@ function Row(
           })}
         >
           <span>
+            {props.delivery.version > 1 ? `version ${props.delivery.version} · ` : ""}
             {files(props.delivery.transfers.length)} ·{" "}
             {live.kind() === "needsFile"
               ? `${bytes(live.roll().confirmed)} of ${bytes(live.total())} arrived`
@@ -383,9 +386,15 @@ function Row(
       >
         <StartOver
           cancel={props.cancel}
-          deliveryId={props.delivery.id}
+          delivery={props.delivery}
           sendAgain={() => {
-            props.sendAgain(props.delivery);
+            const { previous } = props.delivery;
+            // Picking there keeps the link.
+            if (previous !== null && previous.status !== "cancelled") {
+              props.select(previous.id);
+            } else {
+              props.sendAgain(props.delivery);
+            }
           }}
         />
       </Show>
@@ -436,6 +445,10 @@ export function Board(
         ready: [],
       };
       for (const delivery of props.deliveries) {
+        // Its replacement's own row says how far that is.
+        if (delivery.status === "expired" && delivery.replacement !== null) {
+          continue;
+        }
         const group =
           delivery.status === "expired" && delivery.asks.length > 0
             ? "asked"

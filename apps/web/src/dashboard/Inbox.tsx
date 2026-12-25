@@ -20,6 +20,7 @@ import { appError } from "../api/errors";
 import { retryTransport } from "../api/retry";
 import { runEffect, RuntimeContext } from "../api/solid-effect";
 import { SaveAll } from "../downloads/SaveAll";
+import { changeWords, WhatChanged } from "../downloads/WhatChanged";
 import { Button } from "../ui/Button";
 import { bytes, files, fromNow, untilDate } from "./format";
 import { Avatar } from "./parts";
@@ -33,14 +34,24 @@ const mono = css({
 });
 
 /** The files of one delivery, read when its row opens. */
-function Files(props: { deliveryId: DeliveryId; filesSaved: number }) {
+function Files(props: { deliveryId: DeliveryId; filesSaved: number; version: number }) {
   const runtime = useContext(RuntimeContext);
   const listed = createMemo(
     () => {
       // Reading filesSaved reruns this: a poll that counts more saved files
       // means the labels here are old.
       const { deliveryId, filesSaved: _filesSaved } = props;
-      return runEffect(ApiClient.use((api) => retryTransport(api.ListInboxFiles({ deliveryId }))));
+      return runEffect(
+        ApiClient.use((api) =>
+          Effect.all(
+            {
+              changes: retryTransport(api.ListInboxChanges({ deliveryId })),
+              files: retryTransport(api.ListInboxFiles({ deliveryId })),
+            },
+            { concurrency: "unbounded" },
+          ),
+        ),
+      );
     },
     { name: "Inbox.files" },
   );
@@ -70,9 +81,21 @@ function Files(props: { deliveryId: DeliveryId; filesSaved: number }) {
       )}
     >
       <Loading fallback={<p class={quiet}>Getting the files…</p>}>
-        <SaveAll access={{ deliveryId: props.deliveryId }} delivery={{ files: listed() }} />
+        <SaveAll
+          access={{ deliveryId: props.deliveryId }}
+          delivery={{ files: listed().files, version: props.version }}
+        />
+        <Show when={listed().changes}>
+          {(changes) => (
+            <WhatChanged
+              changes={changes()}
+              fileCount={listed().files.length}
+              version={props.version}
+            />
+          )}
+        </Show>
         <ul class={css({ borderColor: "line", borderTopWidth: "1px", listStyle: "none", mt: "4" })}>
-          <For each={listed()}>
+          <For each={listed().files}>
             {(file) => (
               <li
                 class={css({
@@ -92,6 +115,7 @@ function Files(props: { deliveryId: DeliveryId; filesSaved: number }) {
                   {file.path}
                 </span>
                 <span class={mono}>
+                  {changeWords(listed().changes, file.path)?.concat(" · ")}
                   {file.saved ? "saved · " : ""}
                   {bytes(file.size)}
                 </span>
@@ -157,6 +181,7 @@ function Item(props: {
           from {props.delivery.senderName}
         </p>
         <p class={mono}>
+          {props.delivery.version > 1 ? `version ${props.delivery.version} · ` : ""}
           {files(props.delivery.fileCount)} · {bytes(props.delivery.totalBytes)} ·{" "}
           <Show when={props.delivery.expiresAt} fallback="On its way">
             {(expiresAt) => (
@@ -221,7 +246,11 @@ function Item(props: {
       </Show>
       <Show when={open() && props.delivery.status === "ready"}>
         <div class={css({ gridColumn: "[1 / -1]", minW: "0" })}>
-          <Files deliveryId={props.delivery.id} filesSaved={props.delivery.filesSaved} />
+          <Files
+            deliveryId={props.delivery.id}
+            filesSaved={props.delivery.filesSaved}
+            version={props.delivery.version}
+          />
         </div>
       </Show>
       <Show when={problem()}>

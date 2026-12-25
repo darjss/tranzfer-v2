@@ -304,7 +304,7 @@ export const Recipients = (props: { recipients: Delivery["recipients"] }) => (
             {person.name}
           </span>
           <span class={person.status === "received" ? toneText.ok : toneText.mut}>
-            {recipientWords[person.status]}
+            {recipientWords(person)}
           </span>
         </li>
       )}
