@@ -1,5 +1,7 @@
+import { dirname } from "node:path";
+
 import { app, BrowserWindow, clipboard, dialog, ipcMain, net, powerMonitor, shell } from "electron";
-import type { ConnectionId, DeliveryId, RetentionDays } from "@tranzfer/contracts";
+import type { DeliveryId } from "@tranzfer/contracts";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as FiberHandle from "effect/FiberHandle";
@@ -13,9 +15,12 @@ import * as Stream from "effect/Stream";
 import type { RpcClientError } from "effect/rpc/RpcClientError";
 
 import { DROPPED } from "../shared/channels";
+import { agreed, ScanProgress } from "../shared/projects";
+import type { ProjectHelp } from "../shared/projects";
 import { Account } from "../shared/snapshot";
+import type { Intent } from "../shared/snapshot";
 import { Draft } from "../shared/transfers";
-import type { EngineStatus, JobAction } from "../shared/transfers";
+import type { CannotSend, EngineStatus, JobAction, Scanned } from "../shared/transfers";
 import { AccountHolder } from "./account";
 import { Engine } from "./engine";
 import { View } from "./view";
@@ -34,6 +39,11 @@ export const askPaths = (options: Electron.OpenDialogOptions) =>
     return filePaths;
   });
 
+const isProgress = Schema.is(ScanProgress);
+const isPremiere = (path: string) => /\.prproj$/iu.test(path);
+const isResolve = (path: string) => /\.drp$/iu.test(path);
+const noHelp: ProjectHelp = { chosen: [], lookIn: [] };
+
 const decodePaths = Schema.decodeUnknownOption(Schema.Array(Schema.String));
 
 /** What the window and the OS ask of the engine's transfers, and what they show. */
@@ -48,11 +58,13 @@ export class Transfers extends Context.Service<
     /** Asks for a folder and saves the delivery into it. */
     readonly download: (delivery: DeliveryId) => Effect.Effect<void>;
     readonly dropDraft: Effect.Effect<void>;
+    /** Asks which file a missing one is. */
+    readonly locateFile: (key: string) => Effect.Effect<void>;
+    /** Asks for a folder and searches it for what the project misses. */
+    readonly locateInFolder: Effect.Effect<void>;
     readonly reveal: (key: number) => Effect.Effect<void>;
-    readonly send: (
-      people: readonly ConnectionId[],
-      retentionDays: RetentionDays,
-    ) => Effect.Effect<void>;
+    readonly send: (intent: typeof Intent.cases.Send.Type) => Effect.Effect<void>;
+    readonly useCandidate: (key: string, path: string) => Effect.Effect<void>;
     /** Looks again now. `fresh` also replaces connections that may be dead. */
     readonly wake: (fresh: boolean) => Effect.Effect<void>;
   }
@@ -65,7 +77,10 @@ export class Transfers extends Context.Service<
       const view = yield* View;
       const run = yield* FiberSet.makeRuntime();
       const reading = yield* FiberHandle.make();
-      const picked = yield* Ref.make<readonly string[]>([]);
+      const picked = yield* Ref.make<{ help: ProjectHelp; paths: readonly string[] }>({
+        help: noHelp,
+        paths: [],
+      });
 
       const report = Effect.fnUntraced(function* report({ inbox, jobs, signedIn }: EngineStatus) {
         const { account: now, inbox: known } = yield* view.get;
@@ -103,17 +118,55 @@ export class Transfers extends Context.Service<
         yield* Ref.set(online, is);
       }).pipe(Effect.repeat(Schedule.spaced(ONLINE_CHECK)), Effect.forkScoped);
 
-      const read = (paths: readonly string[]) =>
+      const scanning = (paths: readonly string[], help: ProjectHelp) =>
+        engine.call((client) =>
+          client.ScanProject({ help, paths }).pipe(
+            Stream.runFoldEffect(
+              () => Option.none<Scanned>(),
+              (last, report) =>
+                isProgress(report)
+                  ? Effect.gen(function* showProgress() {
+                      const { draft } = yield* view.get;
+                      yield* view.update({
+                        draft:
+                          draft !== null && Draft.guards.Ready(draft)
+                            ? { ...draft, looking: report }
+                            : Draft.cases.Reading.make({ progress: report }),
+                      });
+                      return last;
+                    })
+                  : Effect.succeed(Option.some(report)),
+            ),
+            Effect.flatMap(Effect.fromOption),
+          ),
+        );
+      const looking = (paths: readonly string[], help: ProjectHelp) =>
+        paths.some(isPremiere)
+          ? scanning(paths, help)
+          : Effect.map(
+              engine.call((client) => client.Inspect({ paths })),
+              (sum) => ({ ...sum, project: null }),
+            );
+      const read = (
+        paths: readonly string[],
+        help: ProjectHelp,
+        trouble: CannotSend["reason"] | null,
+      ) =>
         Effect.gen(function* read() {
-          yield* Ref.set(picked, paths);
-          yield* view.update({ draft: Draft.cases.Reading.make({}) });
-          const [sum, people] = yield* engine.call((client) =>
-            Effect.all([client.Inspect({ paths }), client.ListPeople()], {
-              concurrency: "unbounded",
-            }),
+          yield* Ref.set(picked, { help, paths });
+          const [sum, people] = yield* Effect.all(
+            [looking(paths, help), engine.call((client) => client.ListPeople())],
+            { concurrency: "unbounded" },
           );
           yield* view.update({
-            draft: Draft.cases.Ready.make({ ...sum, people, sending: false }),
+            draft: Draft.cases.Ready.make({
+              ...sum,
+              looking: null,
+              people,
+              resolve: paths.some(isResolve),
+              sending: false,
+              trouble,
+            }),
           });
         }).pipe(
           Effect.catchTag("CannotSend", ({ reason }) =>
@@ -121,10 +174,34 @@ export class Transfers extends Context.Service<
           ),
           Effect.catch(() => view.update({ draft: null })),
         );
+      // The form stays while a project is looked at again, with what was ticked in it.
+      const readAgain = (change: (help: ProjectHelp) => ProjectHelp) =>
+        Effect.gen(function* readAgain() {
+          const { draft } = yield* view.get;
+          if (draft === null || !Draft.guards.Ready(draft) || draft.sending) {
+            return;
+          }
+          const { help, paths } = yield* Ref.get(picked);
+          yield* FiberHandle.run(reading, read(paths, change(help), null));
+        });
+      const useFile = (key: string, path: string) =>
+        readAgain(({ chosen, lookIn }) => ({
+          chosen: [...chosen.filter((choice) => choice.key !== key), { key, path }],
+          lookIn,
+        }));
+      const missing = (key: string) =>
+        Effect.map(view.get, ({ draft }) =>
+          draft !== null && Draft.guards.Ready(draft)
+            ? draft.project?.missing.find((file) => file.key === key)
+            : undefined,
+        );
       const pick = (paths: readonly string[]) =>
         Effect.flatMap(view.get, ({ account: now }) =>
           Account.guards.SignedIn(now) && paths.length > 0
-            ? Effect.asVoid(FiberHandle.run(reading, read(paths)))
+            ? Effect.andThen(
+                view.update({ draft: Draft.cases.Reading.make({ progress: null }) }),
+                Effect.asVoid(FiberHandle.run(reading, read(paths, noHelp, null))),
+              )
             : Effect.void,
         );
 
@@ -172,6 +249,36 @@ export class Transfers extends Context.Service<
             }
           }),
         dropDraft: Effect.andThen(FiberHandle.clear(reading), view.update({ draft: null })),
+        locateFile: (key) =>
+          Effect.gen(function* locateFile() {
+            const file = yield* missing(key);
+            if (file === undefined) {
+              return;
+            }
+            const [near] = file.candidates;
+            const [path] = yield* askPaths({
+              buttonLabel: "Use this file",
+              defaultPath: near === undefined ? app.getPath("home") : dirname(near),
+              properties: ["openFile"],
+              title: `Where is ${file.name}?`,
+            });
+            if (path !== undefined) {
+              yield* useFile(key, path);
+            }
+          }),
+        locateInFolder: Effect.gen(function* locateInFolder() {
+          const [folder] = yield* askPaths({
+            buttonLabel: "Look in here",
+            properties: ["openDirectory"],
+            title: "Choose the folder or drive with the missing files",
+          });
+          if (folder !== undefined) {
+            yield* readAgain(({ chosen, lookIn }) => ({
+              chosen,
+              lookIn: [...new Set([...lookIn, folder])],
+            }));
+          }
+        }),
         // Shows the file, never opens it: what it does is up to who sent it.
         reveal: (key) =>
           tell((client) =>
@@ -181,13 +288,18 @@ export class Transfers extends Context.Service<
               }
             }),
           ),
-        send: (chosen, retentionDays) =>
+        send: ({ approved, onlyProject, people: chosen, retentionDays }) =>
           Effect.gen(function* send() {
             const { draft } = yield* view.get;
-            if (draft === null || !Draft.guards.Ready(draft) || draft.sending) {
+            if (
+              draft === null ||
+              !Draft.guards.Ready(draft) ||
+              draft.sending ||
+              draft.looking !== null
+            ) {
               return;
             }
-            const paths = yield* Ref.get(picked);
+            const { help, paths } = yield* Ref.get(picked);
             const sending = { ...draft, sending: true };
             yield* view.update({ draft: sending });
             // Other files may be dropped while this one is on its way to the
@@ -198,17 +310,37 @@ export class Transfers extends Context.Service<
               );
             const people = (draft.people ?? []).filter(({ id }) => chosen.includes(id));
             yield* engine
-              .call((client) => client.Send({ paths, people, retentionDays }))
+              .call((client) =>
+                draft.project === null
+                  ? client.Send({ paths, people, retentionDays })
+                  : client.SendListed({
+                      files: agreed(draft.project.files, approved, onlyProject),
+                      people,
+                      retentionDays,
+                    }),
+              )
               .pipe(
                 Effect.andThen(settle(null)),
                 Effect.catchTag("CannotSend", ({ reason }) =>
-                  settle(Draft.cases.Refused.make({ reason })),
+                  draft.project === null
+                    ? settle(Draft.cases.Refused.make({ reason }))
+                    : // The list no longer holds, so it is made again.
+                      Effect.flatMap(view.get, (now) =>
+                        now.draft === sending
+                          ? Effect.asVoid(FiberHandle.run(reading, read(paths, help, reason)))
+                          : Effect.void,
+                      ),
                 ),
                 // The engine died before it answered. The list shows whether
                 // it had stored the job; sending again is the person's call.
                 Effect.catch(() => settle(draft)),
               );
           }),
+        // The window can only name a file it was shown.
+        useCandidate: (key, path) =>
+          Effect.flatMap(missing(key), (file) =>
+            file?.candidates.includes(path) === true ? useFile(key, path) : Effect.void,
+          ),
         wake,
       });
     }),

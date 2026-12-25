@@ -71,6 +71,10 @@ export const Intent = Schema.TaggedUnion({
   /** Asks where to save it first. */
   Download: { delivery: DeliveryId },
   DropDraft: {},
+  /** Asks which file a missing one is. */
+  LocateFile: { key: Schema.String },
+  /** Asks for a folder to search for everything a project misses. */
+  LocateInFolder: {},
   /** Puts a card's result away and keeps what was picked, for the next copy. */
   PutCardAway: {},
   Quit: {},
@@ -79,10 +83,18 @@ export const Intent = Schema.TaggedUnion({
   RemoveDestination: { path: Schema.String },
   /** Shows a finished download in the file manager. Nothing is ever opened. */
   Reveal: { key: Schema.Int },
-  Send: { people: Schema.Array(ConnectionId), retentionDays: RetentionDays },
+  /** `approved`: the `source` of files that needed a yes. `onlyProject` leaves its media here. */
+  Send: {
+    approved: Schema.Array(Schema.String),
+    onlyProject: Schema.Boolean,
+    people: Schema.Array(ConnectionId),
+    retentionDays: RetentionDays,
+  },
   SetStartAtLogin: { enabled: Schema.Boolean },
   SignIn: {},
   SignOut: {},
   StopCard: {},
+  /** Takes one of the files a missing one could be. */
+  UseCandidate: { key: Schema.String, path: Schema.String },
 });
 export type Intent = typeof Intent.Type;
