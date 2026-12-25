@@ -1,6 +1,7 @@
 export { Api } from "./api";
 export * from "./auth";
 export * from "./billing";
+export * from "./connection";
 export * from "./delivery";
 export * from "./email";
 export * from "./interest";

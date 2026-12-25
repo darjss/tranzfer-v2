@@ -14,6 +14,7 @@ import * as HttpServerResponse from "effect/http/HttpServerResponse";
 
 import { Billing } from "./billing";
 import { Auth, clientIp } from "./infrastructure/auth";
+import { Connections } from "./connections";
 import { Deliveries } from "./deliveries";
 import { Emails } from "./emails";
 import { FileRequests } from "./file-requests";
@@ -63,9 +64,14 @@ export const ApiHandlers = Api.toLayer(
     const emails = yield* Emails;
     const interest = yield* Interest;
     const requests = yield* FileRequests;
+    const connections = yield* Connections;
     const auth = yield* Auth;
     const sender = Effect.map(CurrentPrincipal, ({ id }) => id);
     return Api.of({
+      AcceptConnection: ({ connectionId }) =>
+        Effect.flatMap(sender, (id) => connections.accept(id, connectionId)),
+      BlockConnection: ({ connectionId }) =>
+        Effect.flatMap(sender, (id) => connections.block(id, connectionId)),
       CancelDelivery: ({ deliveryId }) =>
         Effect.flatMap(sender, (id) => deliveries.cancel(id, deliveryId)),
       ClearDeliveries: ({ deliveryIds }) =>
@@ -81,6 +87,8 @@ export const ApiHandlers = Api.toLayer(
         Effect.flatMap(sender, (id) => transfers.finalize(id, transferId)),
       GetBilling: () => Effect.flatMap(sender, billing.summary),
       GetMe: () => Effect.service(CurrentPrincipal),
+      InviteConnection: ({ email }) =>
+        Effect.flatMap(sender, (id) => connections.invite(id, email)),
       // Without an email the signed-in account's address is used, so a
       // signed-in visitor joins in one click.
       JoinInterest: ({ email, plan }, { headers }) =>
@@ -94,6 +102,7 @@ export const ApiHandlers = Api.toLayer(
               : { email, userId: null };
           return yield* interest.join({ ...who, plan }, clientIp(headers));
         }),
+      ListConnections: () => Effect.flatMap(sender, connections.list),
       ListDeliveries: () => Effect.flatMap(sender, deliveries.list),
       ListDeliveryEmails: ({ deliveryId }) =>
         Effect.flatMap(sender, (id) => emails.deliveryEmails(id, deliveryId)),
@@ -102,6 +111,8 @@ export const ApiHandlers = Api.toLayer(
       OpenFileRequest: ({ token }, { headers }) => requests.open(token, clientIp(headers)),
       OpenLink: ({ pageLoad, token, unlock }) => links.open(token, unlock, pageLoad),
       RedeemCode: ({ code }) => Effect.flatMap(sender, (id) => userPlans.redeem(id, code)),
+      RemoveConnection: ({ connectionId }) =>
+        Effect.flatMap(sender, (id) => connections.remove(id, connectionId)),
       ReportDownload: ({ event, path, token, unlock }) => links.report(token, path, event, unlock),
       RequestUploads: ({ deliveryIds, token }, { headers }) =>
         requests.uploads(token, clientIp(headers), deliveryIds),
@@ -117,6 +128,8 @@ export const ApiHandlers = Api.toLayer(
         Effect.flatMap(sender, (id) => transfers.sign(id, key, request)),
       StartCheckout: ({ plan }) =>
         Effect.flatMap(Effect.service(CurrentPrincipal), (user) => billing.checkout(user, plan)),
+      UnblockConnection: ({ connectionId }) =>
+        Effect.flatMap(sender, (id) => connections.unblock(id, connectionId)),
       UnlockLink: ({ password, token }, { headers }) =>
         links.unlock(token, password, clientIp(headers)),
       UpdateDelivery: ({ deliveryId, note, title }) =>

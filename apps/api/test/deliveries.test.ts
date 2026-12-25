@@ -8,6 +8,8 @@ import {
   DeliveryRefusal,
   DeliveryRefused,
   DeliveryTitle,
+  InviteNotFound,
+  InviteRefused,
   LinkPassword,
   LinkToken,
   OverPlanLimit,
@@ -29,7 +31,9 @@ import * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
 import * as TestClock from "effect/testing/TestClock";
 
+import { Attempts } from "../src/attempts";
 import { Billing, verifyWebhook } from "../src/billing";
+import { Connections } from "../src/connections";
 import { Deliveries } from "../src/deliveries";
 import { Emails, sendWelcome } from "../src/emails";
 import { Mail, MailError } from "../src/infrastructure/email";
@@ -1110,13 +1114,17 @@ const memoryMail = Layer.succeed(
 // Background work waits here until a test runs it, as waitUntil runs it after the response.
 const background: Effect.Effect<void>[] = [];
 const emailsLayer = Layer.mergeAll(
-  Emails.layer({
-    appUrl: "https://app.test",
-    background: (effect) =>
-      Effect.sync(() => {
-        background.push(effect);
+  Connections.layer.pipe(
+    Layer.provideMerge(
+      Emails.layer({
+        appUrl: "https://app.test",
+        background: (effect) =>
+          Effect.sync(() => {
+            background.push(effect);
+          }),
       }),
-  }),
+    ),
+  ),
   Interest.layer({ appUrl: "https://app.test" }),
 ).pipe(Layer.provideMerge(memoryMail), Layer.provideMerge(domainLayer(storage.layer)));
 
@@ -1436,6 +1444,330 @@ layer(emailsLayer)("Emails", (it) => {
           status,
         })),
       ).toEqual([{ errorCode: "lost", status: "failed" }]);
+    }),
+  );
+});
+
+layer(emailsLayer)("Connections", (it) => {
+  const runBackground = Effect.suspend(() => Effect.all(background.splice(0)));
+
+  // What a person's list says, without the ids.
+  const seenBy = (userId: UserId) =>
+    Connections.use((connections) => connections.list(userId)).pipe(
+      Effect.map((list) => list.map(({ email, name, status }) => ({ email, name, status }))),
+    );
+  const idOf = (userId: UserId, email: string) =>
+    Connections.use((connections) => connections.list(userId)).pipe(
+      Effect.map((list) => first(list.filter((person) => person.email === email)).id),
+    );
+
+  it.effect("an invite shows the inviter only the address, and accepting shows both names", () =>
+    Effect.gen(function* scenario() {
+      const connections = yield* Connections;
+      const ana = yield* addUser("ana", "Ana <b>Lee");
+      const ben = yield* addUser("ben", "Ben");
+      mailed.length = 0;
+      yield* connections.invite(ana, " Ben@TEST ");
+      // Asking again, however it is typed, changes nothing and emails no one.
+      yield* connections.invite(ana, "ben@test");
+      yield* runBackground;
+      expect(mailed).toHaveLength(1);
+      const { html, ...envelope } = first(mailed);
+      expect(envelope).toEqual({
+        subject: "Ana <b>Lee wants to connect on Tranzfer",
+        text: [
+          "Hi,",
+          "Ana <b>Lee (ana@test) wants to connect with you on Tranzfer. If you accept, you each see the other's name and email address.",
+          "See the invite: https://app.test/deliveries",
+          "Sign in as ben@test to accept or block them.",
+          "Don't know Ana <b>Lee? Ignore this email. They aren't told, and we won't email you about this invite again.",
+          "Tranzfer",
+        ].join("\n\n"),
+        to: "ben@test",
+      });
+      expect(html).toContain("Ana &lt;b&gt;Lee");
+      expect(html).not.toContain("<b>");
+      expect(html.match(/<a /gu)).toHaveLength(1);
+
+      expect(yield* seenBy(ana)).toEqual([{ email: "ben@test", name: null, status: "invited" }]);
+      expect(yield* seenBy(ben)).toEqual([
+        { email: "ana@test", name: "Ana <b>Lee", status: "incoming" },
+      ]);
+
+      // Only the invitee can accept, and a second accept changes nothing.
+      const id = yield* idOf(ben, "ana@test");
+      expect(yield* Effect.flip(connections.accept(ana, id))).toBeInstanceOf(InviteNotFound);
+      yield* Effect.all([connections.accept(ben, id), connections.accept(ben, id)], {
+        concurrency: "unbounded",
+      });
+      yield* connections.accept(ben, id);
+      expect(yield* seenBy(ana)).toEqual([{ email: "ben@test", name: "Ben", status: "connected" }]);
+      expect(yield* seenBy(ben)).toEqual([
+        { email: "ana@test", name: "Ana <b>Lee", status: "connected" },
+      ]);
+
+      // Inviting someone already connected keeps the connection.
+      yield* connections.invite(ben, "ana@test");
+      expect(background).toEqual([]);
+      expect(yield* seenBy(ben)).toEqual([
+        { email: "ana@test", name: "Ana <b>Lee", status: "connected" },
+      ]);
+    }),
+  );
+
+  it.effect("two people who invite each other at once are connected, on one row", () =>
+    Effect.gen(function* scenario() {
+      const connections = yield* Connections;
+      const cat = yield* addUser("cat", "Cat");
+      const dan = yield* addUser("dan", "Dan");
+      mailed.length = 0;
+      yield* Effect.all(
+        [
+          connections.invite(cat, "dan@test"),
+          connections.invite(dan, "cat@test"),
+          connections.invite(cat, "dan@test"),
+        ],
+        { concurrency: "unbounded" },
+      );
+      yield* runBackground;
+      expect(yield* seenBy(cat)).toEqual([{ email: "dan@test", name: "Dan", status: "connected" }]);
+      expect(yield* seenBy(dan)).toEqual([{ email: "cat@test", name: "Cat", status: "connected" }]);
+      // Whichever landed first asked; the other one answered.
+      expect(mailed).toHaveLength(1);
+    }),
+  );
+
+  it.effect("the same invite sent twice at once emails once", () =>
+    Effect.gen(function* scenario() {
+      const connections = yield* Connections;
+      const eli = yield* addUser("eli");
+      mailed.length = 0;
+      yield* Effect.all(
+        Arr.range(1, 5).map(() => connections.invite(eli, "once@example.com")),
+        { concurrency: "unbounded" },
+      );
+      yield* runBackground;
+      expect(mailed).toHaveLength(1);
+      expect(yield* seenBy(eli)).toEqual([
+        { email: "once@example.com", name: null, status: "invited" },
+      ]);
+    }),
+  );
+
+  it.effect("refuses an invite to yourself or from an unverified address", () =>
+    Effect.gen(function* scenario() {
+      const connections = yield* Connections;
+      const { db } = yield* Database;
+      const fay = yield* addUser("fay");
+      expect(yield* Effect.flip(connections.invite(fay, " FAY@test "))).toEqual(
+        new InviteRefused({ reason: "self" }),
+      );
+      yield* db
+        .update(schema.user)
+        .set({ emailVerified: false })
+        .where(eq(schema.user.id, fay))
+        .pipe(Effect.orDie);
+      expect(yield* Effect.flip(connections.invite(fay, "someone@example.com"))).toEqual(
+        new InviteRefused({ reason: "unverified" }),
+      );
+      expect(yield* seenBy(fay)).toEqual([]);
+      expect(background).toEqual([]);
+    }),
+  );
+
+  it.effect("an invite waits for its address to sign in, verified", () =>
+    Effect.gen(function* scenario() {
+      const connections = yield* Connections;
+      const { db } = yield* Database;
+      const gus = yield* addUser("gus", "Gus");
+      yield* connections.invite(gus, "Hal@test");
+      const invited = [{ email: "hal@test", name: null, status: "invited" }];
+      expect(yield* seenBy(gus)).toEqual(invited);
+
+      const hal = yield* addUser("hal", "Hal");
+      yield* db
+        .update(schema.user)
+        .set({ emailVerified: false })
+        .where(eq(schema.user.id, hal))
+        .pipe(Effect.orDie);
+      expect(yield* seenBy(hal)).toEqual([]);
+      expect(
+        yield* Effect.flip(connections.accept(hal, yield* idOf(gus, "hal@test"))),
+      ).toBeInstanceOf(InviteNotFound);
+
+      yield* db
+        .update(schema.user)
+        .set({ emailVerified: true })
+        .where(eq(schema.user.id, hal))
+        .pipe(Effect.orDie);
+      expect(yield* seenBy(hal)).toEqual([{ email: "gus@test", name: "Gus", status: "incoming" }]);
+      // The account now exists and has seen the invite. The inviter can't tell.
+      expect(yield* seenBy(gus)).toEqual(invited);
+      yield* connections.accept(hal, yield* idOf(hal, "gus@test"));
+      expect(yield* seenBy(gus)).toEqual([{ email: "hal@test", name: "Hal", status: "connected" }]);
+      background.length = 0;
+    }),
+  );
+
+  it.effect("a block reads like no answer, through every call and every cap", () =>
+    Effect.gen(function* scenario() {
+      yield* TestClock.setTime(Date.parse("2033-03-01T09:00:00Z"));
+      const connections = yield* Connections;
+      const other = yield* addUser("other-side", "Other");
+
+      // One inviter's whole history with someone who blocks (or, with the
+      // block left out, never answers or only removes), as the inviter sees it.
+      const history = (inviterId: string, blocks: boolean) =>
+        Effect.gen(function* inviterHistory() {
+          const inviter = yield* addUser(inviterId, "Inviter");
+          const seen: unknown[] = [];
+          const look = Effect.gen(function* lookAtList() {
+            seen.push(yield* seenBy(inviter));
+          });
+          yield* connections.invite(inviter, "other-side@test");
+          yield* look;
+          const theirId = yield* idOf(other, `${inviterId}@test`);
+          const mine = yield* idOf(inviter, "other-side@test");
+          expect(mine).toBe(theirId);
+          if (blocks) {
+            yield* connections.block(other, theirId);
+          }
+          yield* look;
+          yield* connections.invite(inviter, "other-side@test");
+          seen.push(yield* Effect.flip(connections.accept(inviter, mine)));
+          yield* connections.remove(inviter, mine);
+          yield* look;
+          yield* connections.invite(inviter, "other-side@test");
+          yield* look;
+
+          // They connect after all, then the other side ends it.
+          yield* connections.invite(other, `${inviterId}@test`);
+          yield* look;
+          yield* blocks ? connections.block(other, theirId) : connections.remove(other, theirId);
+          yield* look;
+          seen.push(yield* Effect.flip(connections.accept(inviter, mine)));
+          yield* connections.remove(inviter, mine);
+          yield* runBackground;
+          mailed.length = 0;
+          yield* connections.invite(inviter, "other-side@test");
+          yield* look;
+          yield* runBackground;
+          const emailed = mailed.length;
+
+          // How many more invites fit says how many were charged.
+          const left = yield* Effect.forEach(Arr.range(1, rateLimits.invitesPerDay.limit), (n) =>
+            connections.invite(inviter, `fill${n}@example.com`).pipe(Effect.option),
+          );
+          seen.push(left.filter(Option.isSome).length);
+          background.length = 0;
+          return { emailed, seen, theirId };
+        });
+
+      const blocked = yield* history("ivy", true);
+      const unanswered = yield* history("jon", false);
+      expect(blocked.seen).toEqual(unanswered.seen);
+      expect(blocked.seen.at(-1)).toBe(rateLimits.invitesPerDay.limit - 2);
+      expect([blocked.emailed, unanswered.emailed]).toEqual([0, 1]);
+
+      // The blocker sees the block and not the invite behind it.
+      expect(yield* seenBy(other)).toEqual(
+        expect.arrayContaining([{ email: "ivy@test", name: null, status: "blocked" }]),
+      );
+      expect(yield* Effect.flip(connections.accept(other, blocked.theirId))).toBeInstanceOf(
+        InviteNotFound,
+      );
+      yield* connections.unblock(other, blocked.theirId);
+      expect(yield* seenBy(other)).toEqual(
+        expect.arrayContaining([{ email: "ivy@test", name: "Inviter", status: "incoming" }]),
+      );
+    }),
+  );
+
+  it.effect("emails a withdrawn invite once, and a new one after a connection ends", () =>
+    Effect.gen(function* scenario() {
+      yield* TestClock.setTime(Date.parse("2034-03-01T09:00:00Z"));
+      const connections = yield* Connections;
+      const kim = yield* addUser("kim", "Kim");
+      const lou = yield* addUser("lou", "Lou");
+      const eve = yield* addUser("eve", "Eve");
+      mailed.length = 0;
+      yield* connections.invite(kim, "lou@test");
+      const id = yield* idOf(kim, "lou@test");
+      yield* connections.remove(kim, id);
+      expect(yield* seenBy(kim)).toEqual([]);
+      expect(yield* seenBy(lou)).toEqual([]);
+      expect(yield* Effect.flip(connections.accept(lou, id))).toBeInstanceOf(InviteNotFound);
+
+      yield* connections.invite(kim, "lou@test");
+      yield* runBackground;
+      expect(mailed.map(({ to }) => to)).toEqual(["lou@test"]);
+      yield* seenBy(lou);
+
+      // Someone else's id changes nothing.
+      yield* connections.block(eve, id);
+      yield* connections.remove(eve, id);
+      yield* connections.accept(lou, id);
+      yield* connections.unblock(eve, id);
+      expect(yield* seenBy(eve)).toEqual([]);
+      expect(yield* seenBy(kim)).toEqual([{ email: "lou@test", name: "Lou", status: "connected" }]);
+
+      // The invitee ends it, then is the one to ask again.
+      yield* connections.remove(lou, id);
+      expect(yield* seenBy(kim)).toEqual([]);
+      yield* connections.invite(lou, "kim@test");
+      yield* runBackground;
+      expect(mailed.map(({ to }) => to)).toEqual(["lou@test", "kim@test"]);
+      expect(yield* seenBy(lou)).toEqual([{ email: "kim@test", name: null, status: "invited" }]);
+      expect(yield* seenBy(kim)).toEqual([{ email: "lou@test", name: "Lou", status: "incoming" }]);
+      yield* connections.accept(kim, id);
+      expect(yield* seenBy(lou)).toEqual([{ email: "kim@test", name: "Kim", status: "connected" }]);
+    }),
+  );
+
+  it.effect("caps invites a day, and counts them with the sender's delivery emails", () =>
+    Effect.gen(function* scenario() {
+      yield* TestClock.setTime(Date.parse("2035-03-01T09:00:00Z"));
+      const connections = yield* Connections;
+      const emails = yield* Emails;
+      const attempts = yield* Attempts;
+      const max = yield* addUser("max");
+      const { emailsPerDay, invitesPerDay } = rateLimits;
+      // At once, so the cap has to hold when invites race.
+      const tried = yield* Effect.forEach(
+        Arr.range(1, invitesPerDay.limit + 3),
+        (n) => connections.invite(max, `m${n}@example.com`).pipe(Effect.option),
+        { concurrency: "unbounded" },
+      );
+      expect(tried.filter(Option.isSome)).toHaveLength(invitesPerDay.limit);
+      // A refused invite leaves nothing behind.
+      expect(yield* seenBy(max)).toHaveLength(invitesPerDay.limit);
+
+      // The sweep keeps invites for the whole day they count.
+      yield* TestClock.adjust("1 hour");
+      yield* attempts.prune;
+      expect(yield* Effect.flip(connections.invite(max, "late@example.com"))).toMatchObject({
+        limit: "invitesPerDay",
+        retryAfterSeconds: invitesPerDay.windowSeconds - 60 * 60,
+      });
+
+      const ready = yield* readyDelivery(max, [3]);
+      const sender = { email: "max@test", id: max, image: null, name: "Max" };
+      const send = (count: number) =>
+        emails.sendDelivery(sender, {
+          deliveryId: ready.id,
+          recipients: Arr.range(1, count).map((n) => `d${n}@example.com`),
+        });
+      const left = emailsPerDay.limit - invitesPerDay.limit;
+      expect(yield* Effect.flip(send(left + 1))).toMatchObject({
+        limit: "emailsPerDay",
+        retryAfterSeconds: emailsPerDay.windowSeconds - 60 * 60,
+      });
+      expect(yield* send(left)).toHaveLength(left);
+
+      yield* TestClock.adjust("23 hours");
+      yield* attempts.prune;
+      yield* connections.invite(max, "late@example.com");
+      background.length = 0;
     }),
   );
 });

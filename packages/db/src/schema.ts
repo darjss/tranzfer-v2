@@ -1,5 +1,6 @@
 import { EmailStatus, StoredDeliveryStatus, TransferState } from "@tranzfer/contracts";
 import type {
+  ConnectionId,
   DeliveryId,
   PaidPlanId,
   PlanId,
@@ -53,15 +54,16 @@ export const signup = sqliteTable(
   (table) => [index("signup_ip_createdAt_idx").on(table.ip, table.createdAt)],
 );
 
-// One row per counted link password or access code attempt, right or wrong.
-// `key` is the link id for an unlock and the user id for a code; `ip` is set
-// for an unlock only. A row lands only while its windows are under the limits,
-// in the same statement that counts them (apps/api/src/attempts.ts).
+// One row per counted link password or access code attempt, right or wrong, and
+// per invite email charged to its sender. `key` is the link id for an unlock
+// and the user id for a code or an invite; `ip` is set for an unlock only. A row lands only while its windows are under the limits,
+// in the same statement that counts them (apps/api/src/attempts.ts; invites in
+// emails.ts, where they share the daily email caps).
 export const attempt = sqliteTable(
   "attempt",
   {
     id: integer("id").primaryKey({ autoIncrement: true }),
-    kind: text("kind", { enum: ["code", "unlock"] }).notNull(),
+    kind: text("kind", { enum: ["code", "invite", "unlock"] }).notNull(),
     key: text("key").notNull(),
     ip: text("ip"),
     createdAt: timestamps.createdAt,
@@ -343,6 +345,46 @@ export const planInterest = sqliteTable(
   (table) => [
     uniqueIndex("plan_interest_email_plan_unique").on(table.email, table.plan),
     index("plan_interest_notifyQueuedAt_idx").on(table.notifyQueuedAt),
+  ],
+);
+
+// One row per pair of people, whichever of them asked first. The inviter is
+// whoever asked last: asking again after it ended can turn the row around. A
+// row is never deleted, because it remembers a block and whether the inviter
+// already emailed. Rules in apps/api/src/connections.ts and docs/PRODUCT.md.
+export const connection = sqliteTable(
+  "connection",
+  {
+    id: text("id").$type<ConnectionId>().primaryKey(),
+    // Both addresses, sorted and joined by a space. Unique, so two people who
+    // invite each other at once meet on one row.
+    pair: text("pair").notNull().unique(),
+    inviterId: text("inviter_id")
+      .$type<UserId>()
+      .notNull()
+      .references(() => user.id, { onDelete: "cascade" }),
+    // Trimmed and lowercased, like user.email.
+    inviteeEmail: text("invitee_email").notNull(),
+    // Null until an account with that address, verified, lists its people. No
+    // cascade: a vanishing invite would tell the inviter there was an account.
+    inviteeId: text("invitee_id")
+      .$type<UserId>()
+      .references(() => user.id),
+    status: text("status", { enum: ["pending", "accepted", "removed"] }).notNull(),
+    // A pending row the invitee blocked stays pending, which is what its
+    // inviter sees. An accepted row has no block.
+    blockedByInviter: integer("blocked_by_inviter", { mode: "boolean" }).default(false).notNull(),
+    blockedByInvitee: integer("blocked_by_invitee", { mode: "boolean" }).default(false).notNull(),
+    // When the inviter's unanswered invite was charged and, unless blocked,
+    // emailed. Cleared on accept. Withdrawing and asking again keeps it, so
+    // that never emails twice.
+    emailedAt: integer("emailed_at", { mode: "timestamp_ms" }),
+    ...timestamps,
+  },
+  (table) => [
+    index("connection_inviterId_idx").on(table.inviterId),
+    index("connection_inviteeId_idx").on(table.inviteeId),
+    index("connection_inviteeEmail_idx").on(table.inviteeEmail),
   ],
 );
 
