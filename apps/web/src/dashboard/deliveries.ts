@@ -1,5 +1,5 @@
 import { DeliveryId, plans } from "@tranzfer/contracts";
-import type { Delivery, RetentionDays } from "@tranzfer/contracts";
+import type { ConnectionId, Delivery, RetentionDays } from "@tranzfer/contracts";
 import * as Arr from "effect/Array";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
@@ -155,10 +155,16 @@ export const createDeliveries = (runtime: ManagedRuntime.ManagedRuntime<AppServi
   });
   const [sending, setSending] = createOptimistic(false);
 
-  const send = action(async function* send(chosen: readonly ChosenFile[], days: RetentionDays) {
+  const send = action(async function* send(
+    chosen: readonly ChosenFile[],
+    days: RetentionDays,
+    recipients: readonly ConnectionId[],
+  ) {
     setSending(true);
     const began = Date.now();
-    const exit = await runtime.runPromiseExit(Uploads.use((uploads) => uploads.send(chosen, days)));
+    const exit = await runtime.runPromiseExit(
+      Uploads.use((uploads) => uploads.send(chosen, days, recipients)),
+    );
     yield;
     const failure = Exit.isFailure(exit) ? appError(exit.cause).message : undefined;
     if (Exit.isSuccess(exit)) {

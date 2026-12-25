@@ -1,6 +1,7 @@
 import { expect, layer, vi } from "@effect/vitest";
 import {
   AccessCodeRefused,
+  DeliveryConflict,
   DeliveryId,
   DeliveryNotFound,
   DeliveryNotShareable,
@@ -15,9 +16,11 @@ import {
   OverPlanLimit,
   RateLimited,
   rateLimits,
+  RecipientNotConnected,
   RetentionNotInPlan,
   UserId,
 } from "@tranzfer/contracts";
+import type { Delivery } from "@tranzfer/contracts";
 import { Database, schema } from "@tranzfer/db";
 import { eq, sql } from "drizzle-orm";
 import * as Arr from "effect/Array";
@@ -38,6 +41,7 @@ import { Deliveries } from "../src/deliveries";
 import { Emails, sendWelcome } from "../src/emails";
 import { Mail, MailError } from "../src/infrastructure/email";
 import { admitSignup, pruneSignups } from "../src/infrastructure/auth";
+import { Inbox } from "../src/inbox";
 import { Interest, queueOpenings } from "../src/interest";
 import {
   AccessCodeExists,
@@ -51,7 +55,15 @@ import {
 import { purgeEnded } from "../src/purge";
 import { SharedLinks } from "../src/shared-links";
 import { Transfers } from "../src/transfers";
-import { addUser, domainLayer, first, makeMemoryStorage, newDelivery, newFile } from "./support";
+import {
+  addUser,
+  domainLayer,
+  first,
+  firstTwo,
+  makeMemoryStorage,
+  newDelivery,
+  newFile,
+} from "./support";
 
 const storage = makeMemoryStorage();
 const GB = 1_000_000_000;
@@ -1768,6 +1780,322 @@ layer(emailsLayer)("Connections", (it) => {
       yield* attempts.prune;
       yield* connections.invite(max, "late@example.com");
       background.length = 0;
+    }),
+  );
+});
+
+layer(emailsLayer)("Inbox", (it) => {
+  // Two people who agreed to connect, and the connection between them.
+  const connect = (inviterId: UserId, inviteeId: UserId) =>
+    Effect.gen(function* connectPair() {
+      const connections = yield* Connections;
+      yield* connections.invite(inviterId, `${inviteeId}@test`);
+      yield* connections.invite(inviteeId, `${inviterId}@test`);
+      background.length = 0;
+      const people = yield* connections.list(inviterId);
+      return first(people.filter((person) => person.email === `${inviteeId}@test`)).id;
+    });
+
+  const upload = (senderId: UserId, delivery: Delivery) =>
+    Effect.forEach(delivery.transfers, (file) => {
+      storage.objects.set(file.objectKey, { etag: "m", size: file.size });
+      return Transfers.use((transfers) => transfers.finalize(senderId, file.id));
+    });
+
+  // What the sender's dashboard says about each person.
+  const people = (senderId: UserId, deliveryId: DeliveryId) =>
+    Deliveries.use((deliveries) => deliveries.owned(senderId, deliveryId)).pipe(
+      Effect.map(({ recipients }) => recipients.map(({ name, status }) => ({ name, status }))),
+    );
+
+  it.effect("only the named person can open it, once it is ready and until it ends", () =>
+    Effect.gen(function* scenario() {
+      yield* TestClock.setTime(Date.now());
+      const deliveries = yield* Deliveries;
+      const inbox = yield* Inbox;
+      const sam = yield* addUser("sam", "Sam");
+      const rae = yield* addUser("rae", "Rae");
+      const eve = yield* addUser("eve", "Eve");
+      const rowId = yield* connect(sam, rae);
+      yield* connect(sam, eve);
+
+      const created = yield* deliveries.create(sam, {
+        ...newDelivery([newFile("a/one.mov", 7), newFile("two.mov", 5)], "Rushes"),
+        recipients: [rowId],
+      });
+      const [one, two] = firstTwo(created.transfers);
+      expect(created.recipients).toEqual([
+        { email: "rae@test", id: rowId, name: "Rae", status: "notOpened" },
+      ]);
+      // Space is counted once, against the sender.
+      expect(yield* deliveries.activeBytes(sam)).toBe(12);
+      expect(yield* deliveries.activeBytes(rae)).toBe(0);
+
+      // On its way: listed, and nothing more.
+      expect(yield* inbox.list(rae)).toMatchObject([
+        {
+          expiresAt: null,
+          fileCount: 2,
+          filesSaved: 0,
+          id: created.id,
+          senderEmail: "sam@test",
+          senderName: "Sam",
+          status: "open",
+          title: "Rushes",
+          totalBytes: 12,
+        },
+      ]);
+      const refused = (userId: UserId) =>
+        Effect.gen(function* refusedCalls() {
+          expect(yield* Effect.flip(inbox.files(userId, created.id))).toBeInstanceOf(
+            DeliveryNotFound,
+          );
+          expect(yield* Effect.flip(inbox.sign(userId, one.id))).toBeInstanceOf(DeliveryNotFound);
+          expect(yield* Effect.flip(inbox.report(userId, one.id, "saved"))).toBeInstanceOf(
+            DeliveryNotFound,
+          );
+        });
+      yield* refused(rae);
+
+      yield* upload(sam, created);
+      // The link's password is for whoever holds the link, not for a named person.
+      const ready = yield* deliveries.setPassword(sam, created.id, "right one");
+      yield* TestClock.adjust("1 hour");
+      expect(yield* inbox.files(rae, created.id)).toEqual([
+        { id: one.id, path: "a/one.mov", saved: false, size: 7 },
+        { id: two.id, path: "two.mov", saved: false, size: 5 },
+      ]);
+      const signedUrl = yield* inbox.sign(rae, one.id);
+      expect(signedUrl.url).toBe(`memory://get/${one.objectKey}`);
+      expect(signedUrl.expiresAt).toEqual(ready.expiresAt);
+      // Connected to the sender, or being the sender, isn't being named.
+      for (const other of [eve, sam]) {
+        expect(yield* inbox.list(other)).toEqual([]);
+        yield* refused(other);
+      }
+
+      yield* TestClock.adjust("3 days");
+      expect(yield* inbox.list(rae)).toEqual([]);
+      expect(yield* Effect.flip(inbox.files(rae, created.id))).toBeInstanceOf(DeliveryNotFound);
+      expect(yield* Effect.flip(inbox.sign(rae, one.id))).toBeInstanceOf(DeliveryNotFound);
+    }),
+  );
+
+  it.effect("reads received only once every file is saved, apart from the link's downloads", () =>
+    Effect.gen(function* scenario() {
+      yield* TestClock.setTime(Date.now());
+      const deliveries = yield* Deliveries;
+      const inbox = yield* Inbox;
+      const sid = yield* addUser("sid", "Sid");
+      const ann = yield* addUser("ann", "Ann");
+      const bob = yield* addUser("bob", "Bob");
+      const recipients = [yield* connect(sid, ann), yield* connect(bob, sid)];
+      const created = yield* deliveries.create(sid, {
+        ...newDelivery([newFile("one.mov", 7), newFile("two.mov", 5)]),
+        recipients,
+      });
+      yield* upload(sid, created);
+      const [one, two] = firstTwo(created.transfers);
+      const seen = Effect.map(people(sid, created.id), (list) =>
+        Object.fromEntries(list.map(({ name, status }) => [name, status])),
+      );
+      expect(yield* seen).toEqual({ Ann: "notOpened", Bob: "notOpened" });
+
+      yield* inbox.report(ann, one.id, "started");
+      expect(yield* seen).toEqual({ Ann: "downloading", Bob: "notOpened" });
+      // The same file saved twice, at once and again later, is one file.
+      yield* Effect.all([inbox.report(ann, one.id, "saved"), inbox.report(ann, one.id, "saved")], {
+        concurrency: "unbounded",
+      });
+      yield* inbox.report(ann, one.id, "started");
+      yield* inbox.report(ann, one.id, "saved");
+      expect(yield* seen).toEqual({ Ann: "downloading", Bob: "notOpened" });
+      expect(yield* inbox.list(ann)).toMatchObject([{ fileCount: 2, filesSaved: 1 }]);
+      expect((yield* inbox.files(ann, created.id)).map((file) => file.saved)).toEqual([
+        true,
+        false,
+      ]);
+
+      // A download that outlived the expiry still arrived.
+      yield* TestClock.adjust("4 days");
+      yield* inbox.report(ann, two.id, "saved");
+      expect(yield* seen).toEqual({ Ann: "received", Bob: "notOpened" });
+      const owned = yield* deliveries.owned(sid, created.id);
+      expect(owned.download).toBeNull();
+      expect(owned.openCount).toBe(0);
+
+      // The link still reports on its own, and names nobody.
+      const linked = yield* deliveries.create(sid, {
+        ...newDelivery([newFile("three.mov", 3)]),
+        recipients,
+      });
+      yield* upload(sid, linked);
+      const links = yield* SharedLinks;
+      yield* links.report(LinkToken.make(linked.link.slice("/d/".length)), "three.mov", "saved");
+      const viaLink = yield* deliveries.owned(sid, linked.id);
+      expect(viaLink.download?.filesSaved).toBe(1);
+      expect(viaLink.recipients.map(({ status }) => status)).toEqual(["notOpened", "notOpened"]);
+    }),
+  );
+
+  it.effect("cancelling ends access at once, and hiding tells the sender nothing", () =>
+    Effect.gen(function* scenario() {
+      yield* TestClock.setTime(Date.now());
+      const deliveries = yield* Deliveries;
+      const inbox = yield* Inbox;
+      const cat = yield* addUser("cat", "Cat");
+      const dan = yield* addUser("dan", "Dan");
+      const recipients = [yield* connect(cat, dan)];
+      const make = (title: string) =>
+        Effect.tap(
+          deliveries.create(cat, { ...newDelivery([newFile("one.mov", 7)], title), recipients }),
+          (created) => upload(cat, created),
+        );
+      const cancelled = yield* make("Cancelled");
+      const hidden = yield* make("Hidden");
+      const titles = Effect.map(inbox.list(dan), (list) => list.map(({ title }) => title));
+      expect((yield* titles).toSorted()).toEqual(["Cancelled", "Hidden"]);
+
+      const file = first(cancelled.transfers);
+      yield* deliveries.cancel(cat, cancelled.id);
+      expect(yield* titles).toEqual(["Hidden"]);
+      expect(yield* Effect.flip(inbox.files(dan, cancelled.id))).toBeInstanceOf(DeliveryNotFound);
+      expect(yield* Effect.flip(inbox.sign(dan, file.id))).toBeInstanceOf(DeliveryNotFound);
+      expect(yield* Effect.flip(inbox.report(dan, file.id, "saved"))).toBeInstanceOf(
+        DeliveryNotFound,
+      );
+
+      const before = yield* deliveries.owned(cat, hidden.id);
+      // Someone it isn't for can't hide it.
+      yield* inbox.hide(cat, hidden.id);
+      expect(yield* titles).toEqual(["Hidden"]);
+      yield* inbox.hide(dan, hidden.id);
+      expect(yield* titles).toEqual([]);
+      expect(yield* deliveries.owned(cat, hidden.id)).toEqual(before);
+    }),
+  );
+
+  it.effect(
+    "names only connected people, checked when it lands, and replays on the same ones",
+    () =>
+      Effect.gen(function* scenario() {
+        yield* TestClock.setTime(Date.now());
+        const connections = yield* Connections;
+        const deliveries = yield* Deliveries;
+        const una = yield* addUser("una", "Una");
+        const vic = yield* addUser("vic", "Vic");
+        const wes = yield* addUser("wes", "Wes");
+        const withVic = yield* connect(una, vic);
+        const withWes = yield* connect(una, wes);
+        const others = yield* connect(vic, wes);
+        yield* connections.invite(una, "pending@test");
+        const asked = yield* connections.list(una);
+        const pending = first(asked.filter((person) => person.status === "invited")).id;
+
+        // One bad name refuses the whole delivery, and nothing lands.
+        for (const bad of [others, pending]) {
+          const input = { ...newDelivery([newFile("a.mov", 1)]), recipients: [withVic, bad] };
+          expect(yield* Effect.flip(deliveries.create(una, input))).toBeInstanceOf(
+            RecipientNotConnected,
+          );
+          expect(yield* Effect.flip(deliveries.owned(una, input.id))).toBeInstanceOf(
+            DeliveryNotFound,
+          );
+        }
+
+        const input = { ...newDelivery([newFile("a.mov", 1)]), recipients: [withVic, withWes] };
+        const landed = yield* Effect.all(
+          [
+            deliveries.create(una, input),
+            deliveries.create(una, { ...input, recipients: [withWes, withVic] }),
+          ],
+          { concurrency: "unbounded" },
+        );
+        expect(landed.map(({ id }) => id)).toEqual([input.id, input.id]);
+        expect(landed[0].recipients).toHaveLength(2);
+        const { recipients: _named, ...unnamed } = input;
+        for (const changed of [{ ...input, recipients: [withVic] }, unnamed]) {
+          expect(yield* Effect.flip(deliveries.create(una, changed))).toBeInstanceOf(
+            DeliveryConflict,
+          );
+        }
+
+        // The connection ends between a create and its retry: one that landed is
+        // still a replay, and one that never landed is refused.
+        yield* connections.remove(vic, withVic);
+        expect((yield* deliveries.create(una, input)).id).toBe(input.id);
+        const late = { ...newDelivery([newFile("b.mov", 1)]), recipients: [withVic] };
+        expect(yield* Effect.flip(deliveries.create(una, late))).toBeInstanceOf(
+          RecipientNotConnected,
+        );
+      }),
+  );
+
+  it.effect("a block reads like a removal to the sender, before and after they ask again", () =>
+    Effect.gen(function* scenario() {
+      yield* TestClock.setTime(Date.now());
+      const connections = yield* Connections;
+      const deliveries = yield* Deliveries;
+      const inbox = yield* Inbox;
+      const other = yield* addUser("quiet", "Quiet");
+
+      // Everything a sender can see or be refused, while the other side ends it.
+      const history = (senderName: string, blocks: boolean) =>
+        Effect.gen(function* senderHistory() {
+          const sender = yield* addUser(senderName, "Sender");
+          const recipients = [yield* connect(sender, other)];
+          const [connectionId] = recipients;
+          const make = (title: string) =>
+            deliveries.create(sender, { ...newDelivery([newFile("a.mov", 1)], title), recipients });
+          const received = yield* make("Received");
+          const started = yield* make("Started");
+          const untouched = yield* make("Untouched");
+          const moving = yield* make("Moving");
+          yield* Effect.forEach([received, started, untouched], (item) => upload(sender, item));
+          yield* inbox.report(other, first(received.transfers).id, "saved");
+          yield* inbox.report(other, first(started.transfers).id, "started");
+
+          const seen: unknown[] = [];
+          const look = Effect.gen(function* lookAround() {
+            for (const item of [received, started, untouched, moving]) {
+              seen.push(yield* people(sender, item.id));
+            }
+            const refusal = yield* Effect.flip(make("Refused"));
+            seen.push(refusal);
+          });
+          yield* blocks
+            ? connections.block(other, connectionId)
+            : connections.remove(other, connectionId);
+          yield* look;
+          // An upload under way still finishes, for the link's sake.
+          yield* upload(sender, moving);
+          yield* look;
+
+          // Nothing from the sender is left with the other side, and what they
+          // report changes nothing.
+          expect(yield* inbox.list(other)).toEqual([]);
+          const file = first(untouched.transfers).id;
+          expect(yield* Effect.flip(inbox.sign(other, file))).toBeInstanceOf(DeliveryNotFound);
+          expect(yield* Effect.flip(inbox.report(other, file, "saved"))).toBeInstanceOf(
+            DeliveryNotFound,
+          );
+          yield* connections.invite(sender, "quiet@test");
+          yield* look;
+          background.length = 0;
+          yield* connections.remove(sender, connectionId);
+          return seen;
+        });
+
+      const blocked = yield* history("blocked-sender", true);
+      const removed = yield* history("removed-sender", false);
+      expect(blocked).toEqual(removed);
+      expect(blocked.slice(0, 5)).toEqual([
+        [{ name: "Quiet", status: "received" }],
+        [{ name: "Quiet", status: "disconnected" }],
+        [{ name: "Quiet", status: "disconnected" }],
+        [{ name: "Quiet", status: "disconnected" }],
+        expect.any(RecipientNotConnected),
+      ]);
     }),
   );
 });

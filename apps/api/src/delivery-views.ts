@@ -1,5 +1,5 @@
 import { Delivery } from "@tranzfer/contracts";
-import type { DeliveryDownload, DeliveryId } from "@tranzfer/contracts";
+import type { DeliveryDownload, DeliveryId, RecipientStatus } from "@tranzfer/contracts";
 import { schema } from "@tranzfer/db";
 import type { Database } from "@tranzfer/db";
 import { count, inArray, max, min } from "drizzle-orm";
@@ -8,22 +8,44 @@ import * as Effect from "effect/Effect";
 
 import type { LinkTokens } from "./link-tokens";
 
-// How `Deliveries` reads a delivery back for its sender: the row, its link and
-// what recipients reported.
+// How `Deliveries` reads a delivery back for its sender: the row, its link, the
+// people it names and what was reported downloaded.
 
 type Db = Database["Service"]["db"];
 
 export const isExpired = (expiresAt: Date | null, now: number) =>
   expiresAt !== null && expiresAt.getTime() <= now;
 
+/** What `toView` needs beside the delivery's own row. */
+export const deliveryParts = {
+  link: true,
+  recipients: {
+    orderBy: { connectionId: "asc" },
+    with: {
+      connection: { columns: { status: true } },
+      recipient: { columns: { email: true, name: true } },
+    },
+  },
+  transfers: { orderBy: { path: "asc" } },
+} as const;
+
 export const loadDelivery = (db: Db, deliveryId: DeliveryId) =>
-  db.query.delivery.findFirst({
-    where: { id: deliveryId },
-    with: { link: true, transfers: { orderBy: { path: "asc" } } },
-  });
+  db.query.delivery.findFirst({ where: { id: deliveryId }, with: deliveryParts });
 export type DeliveryRow = NonNullable<Effect.Success<ReturnType<typeof loadDelivery>>>;
 
-// What recipients reported, per delivery; one with no reports has no entry.
+// Reads the connection's status and never a block, so a sender who was blocked
+// sees what they would see after a removal.
+const recipientStatus = (row: DeliveryRow["recipients"][number]): RecipientStatus => {
+  if (row.filesSaved >= row.fileCount) {
+    return "received";
+  }
+  if (row.connection.status !== "accepted") {
+    return "disconnected";
+  }
+  return row.startedAt === null ? "notOpened" : "downloading";
+};
+
+// What link holders reported, per delivery; one with no reports has no entry.
 export const downloadsOf = Effect.fn("Deliveries.downloads")(function* downloadsOf(
   db: Db,
   ids: readonly DeliveryId[],
@@ -77,6 +99,12 @@ export const toView = Effect.fn("Deliveries.toView")(function* toView(
     link: `/d/${yield* tokens.issue(row.link.id)}`,
     note: row.note,
     openCount: row.link.openCount,
+    recipients: row.recipients.map((named) => ({
+      email: named.recipient.email,
+      id: named.connectionId,
+      name: named.recipient.name,
+      status: recipientStatus(named),
+    })),
     retentionDays: row.retentionDays,
     status: row.status === "ready" && isExpired(row.expiresAt, now) ? "expired" : row.status,
     title: row.title,

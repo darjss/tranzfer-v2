@@ -2,6 +2,8 @@ import { DeliveryId, TransferId, UserId } from "@tranzfer/contracts";
 import type { NewDelivery, NewFile, RetentionDays, SignedUrl } from "@tranzfer/contracts";
 import { Database, schema } from "@tranzfer/db";
 import { testDatabase } from "@tranzfer/db/testing";
+import * as Clock from "effect/Clock";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
@@ -11,6 +13,7 @@ import { Analytics } from "../src/analytics";
 import { Attempts } from "../src/attempts";
 import { Deliveries } from "../src/deliveries";
 import { FileRequests } from "../src/file-requests";
+import { Inbox } from "../src/inbox";
 import { LinkTokens } from "../src/link-tokens";
 import { Plans } from "../src/plans";
 import { bindingLimits, RateLimiter } from "../src/rate-limiter";
@@ -39,8 +42,12 @@ export const makeMemoryStorage = () => {
         Effect.sync(() => {
           sealed.push(key);
         }),
-      signDownload: (key) =>
-        Effect.succeed({ expiresAt: new Date(0), headers: {}, url: `memory://get/${key}` }),
+      signDownload: (key, _filename, ttl) =>
+        Effect.map(Clock.currentTimeMillis, (now) => ({
+          expiresAt: new Date(now + Duration.toMillis(ttl)),
+          headers: {},
+          url: `memory://get/${key}`,
+        })),
       signUpload: (key, request, contentLength) =>
         Effect.succeed<SignedUrl>({
           expiresAt: new Date(0),
@@ -67,6 +74,7 @@ const countingLimiter = Layer.sync(RateLimiter, () => {
 /** The domain over a fresh migrated local D1 and the given storage. */
 export const domainLayer = (storage: Layer.Layer<Storage>) =>
   Layer.mergeAll(
+    Inbox.layer,
     SharedLinks.layer,
     FileRequests.layer.pipe(Layer.provideMerge(Transfers.layer)),
   ).pipe(

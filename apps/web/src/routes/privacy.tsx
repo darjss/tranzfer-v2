@@ -46,7 +46,12 @@ export default function Privacy() {
         <li>
           <strong>Download reports.</strong> A recipient's browser tells us when it started each
           file and when it finished, so your dashboard can show the delivery arrived. No name or IP
-          address comes with it.
+          address comes with one from a link.
+        </li>
+        <li>
+          <strong>Deliveries to people.</strong> When you send to someone you're connected to, we
+          store that it was for them, when they started and finished each file, and whether they hid
+          it. You see how far they got, and never that they hid it.
         </li>
         <li>
           <strong>Link opens.</strong> How many times your link showed its files and when it last
@@ -104,8 +109,8 @@ export default function Privacy() {
           uploads are cleared after 7 days.
         </li>
         <li>
-          Delivery records, with an uploader's name and email, the link opens and the download
-          reports, stay in your history until you delete your account.
+          Delivery records, with an uploader's name and email, the people it was sent to, the link
+          opens and the download reports, stay in your history until you delete your account.
         </li>
         <li>The IP address you signed up from is deleted 24 hours after you sign up.</li>
         <li>Password and access code attempts are deleted within a few minutes.</li>

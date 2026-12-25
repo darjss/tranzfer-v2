@@ -1,7 +1,5 @@
 import * as Schema from "effect/Schema";
 
-import { EmailAddress } from "./interest";
-
 export const ConnectionId = Schema.String.pipe(Schema.brand("ConnectionId"));
 export type ConnectionId = typeof ConnectionId.Type;
 
@@ -34,4 +32,11 @@ export class InviteRefused extends Schema.TaggedError<InviteRefused>()("InviteRe
 /** The caller has no open invite with this id. Its sender may have withdrawn it. */
 export class InviteNotFound extends Schema.TaggedError<InviteNotFound>()("InviteNotFound", {}) {}
 
-export const InvitePayload = Schema.Struct({ email: EmailAddress });
+/**
+ * A new delivery names someone the caller isn't connected to, so nothing was
+ * created. It never says who ended the connection, or that they blocked.
+ */
+export class RecipientNotConnected extends Schema.TaggedError<RecipientNotConnected>()(
+  "RecipientNotConnected",
+  {},
+) {}

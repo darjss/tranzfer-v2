@@ -1,10 +1,7 @@
 import * as Schema from "effect/Schema";
 
-import { DeliveryId } from "./delivery";
+import { DeliveryId, maxRecipients } from "./delivery";
 import { EmailAddress } from "./interest";
-
-/** The most addresses one send takes. */
-export const maxRecipients = 10;
 
 /**
  * `queued`: not handed to the mail server yet. `sent`: the mail server took

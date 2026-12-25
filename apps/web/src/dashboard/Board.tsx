@@ -134,7 +134,7 @@ function StartOver(props: {
 interface RowActions {
   readonly cancel: (deliveryId: DeliveryId) => Promise<string | undefined>;
   readonly select: (id: string) => void;
-  readonly sendAgain: () => void;
+  readonly sendAgain: (delivery: Delivery) => void;
 }
 
 const sameMembers = (a: readonly Delivery[], b: readonly Delivery[]) =>
@@ -248,8 +248,31 @@ function Row(
                       , {shortDate.format(expiresAt())}
                     </span>
                   </span>
-                  <span>{openedWords(props.delivery)}</span>
-                  <span>{downloadWords(props.delivery)}</span>
+                  <Show
+                    when={props.delivery.recipients.length > 0}
+                    fallback={
+                      <>
+                        <span>{openedWords(props.delivery)}</span>
+                        <span>{downloadWords(props.delivery)}</span>
+                      </>
+                    }
+                  >
+                    <span>
+                      Received by{" "}
+                      {
+                        props.delivery.recipients.filter((person) => person.status === "received")
+                          .length
+                      }{" "}
+                      of {props.delivery.recipients.length}
+                    </span>
+                    {/* The link counts whoever used it, not the people named. */}
+                    <Show when={props.delivery.lastOpenedAt}>
+                      <span>Link: {openedWords(props.delivery)}</span>
+                    </Show>
+                    <Show when={props.delivery.download}>
+                      <span>Link: {downloadWords(props.delivery)}</span>
+                    </Show>
+                  </Show>
                 </>
               )}
             </Match>
@@ -334,7 +357,9 @@ function Row(
         <StartOver
           cancel={props.cancel}
           deliveryId={props.delivery.id}
-          sendAgain={props.sendAgain}
+          sendAgain={() => {
+            props.sendAgain(props.delivery);
+          }}
         />
       </Show>
     </li>

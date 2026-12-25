@@ -18,8 +18,26 @@ const relations = defineRelations(schema, (r) => ({
   },
   delivery: {
     link: r.one.link({ from: r.delivery.id, to: r.link.deliveryId }),
+    recipients: r.many.deliveryRecipient(),
     sender: r.one.user({ from: r.delivery.senderId, optional: false, to: r.user.id }),
     transfers: r.many.transfer(),
+  },
+  deliveryRecipient: {
+    connection: r.one.connection({
+      from: r.deliveryRecipient.connectionId,
+      optional: false,
+      to: r.connection.id,
+    }),
+    delivery: r.one.delivery({
+      from: r.deliveryRecipient.deliveryId,
+      optional: false,
+      to: r.delivery.id,
+    }),
+    recipient: r.one.user({
+      from: r.deliveryRecipient.recipientId,
+      optional: false,
+      to: r.user.id,
+    }),
   },
   fileRequest: {
     owner: r.one.user({ from: r.fileRequest.ownerId, optional: false, to: r.user.id }),

@@ -118,6 +118,19 @@ Two accounts connect when one invites the other by email and the other accepts. 
 - Nobody can find out that they were blocked, or whether an address has an account. No answer, error, list or limit depends on either. A blocked invite isn't emailed and still counts against the caps, because its sender can measure when a cap fills.
 - An invite is emailed once. Repeating it, or withdrawing it and asking again, sends nothing until the two have connected and parted.
 
+### Sending to people
+
+A sender can name up to 10 connected people on a new delivery. It lands in each one's inbox, on the dashboard, and its link works as always. `Inbox` in `apps/api/src/inbox.ts` holds the recipient's side:
+
+- Every named person must be connected to the sender when the delivery lands; otherwise all of it is refused. A retry with the same people returns the delivery that landed, even if a connection ended since. A retry with different people is a conflict.
+- An upload under way shows as "On its way" and signs nothing. Once ready, the person downloads by session until the delivery expires or is cancelled.
+- The link's password is for whoever holds the link. A named person never needs it.
+- The sender sees each person as "Not opened yet", "Downloading", "Received" or "No longer connected". "Received" means their client reported every file saved, so a download in the browser's own manager stays "Downloading".
+- When a connection ends, its deliveries leave the inbox, because someone who blocks a person shouldn't keep getting their titles and notes. The sender sees "No longer connected" after a block and a removal alike, and connecting again brings live deliveries back. "Received" stays.
+- Hiding a delivery takes it off the person's list for good. The sender isn't told.
+- The inbox lists the 100 newest live deliveries.
+- Space counts once, against the sender. Nobody is emailed about a new inbox delivery.
+
 ## File requests
 
 A file request is a link a signed-in user hands to someone without an account. The uploader opens `/r/<token>`, sees the owner's name, the request's title and instructions, types their own name (required) and an email (optional), picks files or a folder, and uploads into the owner's space. It is the receiving side of a delivery, not a drive: no branding, no custom form fields, no integrations.
@@ -144,6 +157,7 @@ Limits stop one person or bot from flooding sign-up, sign-in or the Free plan. T
 | New accounts            | client IP   | all   | 10 a day              |
 | New deliveries          | sender      | Free  | 20 an hour, 100 a day |
 | Upload signing requests | sender      | Free  | 200 every 10 seconds  |
+| Inbox downloads         | recipient   | all   | 200 every 10 seconds  |
 | Access code attempts    | user        | all   | 5 a minute            |
 | Interest list sign-ups  | client IP   | all   | 10 a minute           |
 | Delivery email requests | sender      | all   | 10 a minute           |

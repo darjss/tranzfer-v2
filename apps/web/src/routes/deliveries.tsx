@@ -2,7 +2,7 @@ import { Meta, Title } from "@solidjs/meta";
 import { useNavigate, useSearchParams } from "@solidjs/router";
 import { clientOnly } from "@solidjs/web";
 import { AccessCodeInput, defaultRetentionDays, PaidPlanId, plans } from "@tranzfer/contracts";
-import type { RetentionDays } from "@tranzfer/contracts";
+import type { ConnectionId, RetentionDays } from "@tranzfer/contracts";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import {
@@ -26,6 +26,8 @@ import { Board } from "../dashboard/Board";
 import { goToCheckout, goToPortal } from "../dashboard/billing";
 import { createDeliveries } from "../dashboard/deliveries";
 import { DeliverySheet } from "../dashboard/DeliverySheet";
+import { Inbox } from "../dashboard/Inbox";
+import { createInbox } from "../dashboard/inbox";
 import { People } from "../dashboard/People";
 import { createPeople } from "../dashboard/people";
 import { Requests } from "../dashboard/Requests";
@@ -160,6 +162,7 @@ const DeliveriesPage = () => {
   } = createDeliveries(runtime);
   const { close: closeRequest, create: createRequest, requests } = createRequests(runtime);
   const { accept, block, invite, inviting, people, remove, unblock } = createPeople(runtime);
+  const { hide, inbox } = createInbox(runtime);
   // While a request is open, people may be uploading into it. Their deliveries
   // reach this page only by being read, so read both lists now and then.
   createEffect(
@@ -182,27 +185,44 @@ const DeliveriesPage = () => {
   };
   const hasLive = () =>
     deliveries.some((delivery) => delivery.status === "open" || delivery.status === "ready");
+  // On phones, live deliveries and a waiting inbox come before the send card.
+  const listFirst = () => hasLive() || inbox.length > 0;
+  const connected = createMemo(() => people.filter((person) => person.status === "connected"), {
+    name: "Deliveries.connected",
+  });
 
   const [retention, setRetention] = createSignal<RetentionDays>(defaultRetentionDays);
+  const [picked, setPicked] = createSignal<readonly ConnectionId[]>([]);
+  // Someone picked whose connection has ended since is no longer sent to.
+  const recipients = createMemo(
+    () =>
+      connected()
+        .map((person) => person.id)
+        .filter((id) => picked().includes(id)),
+    { name: "Deliveries.recipients" },
+  );
   const [problems, setProblems] = createSignal<readonly string[]>([]);
   const [dragging, setDragging] = createSignal(false);
   let filesInput: HTMLInputElement | undefined;
   let folderInput: HTMLInputElement | undefined;
 
-  const pick = async (picked: Iterable<File>) => {
+  const pick = async (fromDisk: Iterable<File>) => {
     if (sending()) {
       return;
     }
-    const chosen = chosenFiles(picked);
+    const chosen = chosenFiles(fromDisk);
     if (chosen.length === 0) {
       return;
     }
     setProblems([]);
-    const failure = await send(chosen, retention());
+    const failure = await send(chosen, retention(), recipients());
     if (failure !== undefined) {
       setProblems([`${failure} Nothing was uploaded.`]);
+      // A connection may have ended on the other side.
+      void refresh(people);
       return;
     }
+    setPicked([]);
     const { toaster } = await import("../ui/Toasts");
     toaster.success({
       description: "Close the tab if you have to. It picks up where it left off.",
@@ -457,7 +477,7 @@ const DeliveriesPage = () => {
                       textWrap: "balance",
                     }),
                     // The board leads on phones, so the heading steps aside.
-                    hasLive() && css({ lgDown: { srOnly: true } }),
+                    listFirst() && css({ lgDown: { srOnly: true } }),
                   )}
                 >
                   Send something <br />
@@ -496,20 +516,30 @@ const DeliveriesPage = () => {
                   pickFolder={() => {
                     folderInput?.click();
                   }}
+                  people={connected()}
                   problems={problems()}
+                  recipients={recipients()}
                   retention={retention()}
                   sending={sending()}
                   setRetention={(days) => {
                     setRetention(days);
+                  }}
+                  toggleRecipient={(id) => {
+                    setPicked((list) =>
+                      list.includes(id) ? list.filter((other) => other !== id) : [...list, id],
+                    );
                   }}
                   upgrade={(plan) => {
                     void upgrade(plan);
                   }}
                 />
               </div>
-              {/* On phones, live deliveries come first so progress and links
+              {/* On phones this comes first so progress, links and the inbox
                   sit above the fold; the send card follows. */}
-              <div class={cx(hasLive() && css({ lgDown: { order: "-1" } }))}>
+              <div class={cx(listFirst() && css({ lgDown: { order: "-1" } }))}>
+                <Show when={inbox.length > 0 || connected().length > 0}>
+                  <Inbox hide={hide} inbox={inbox} />
+                </Show>
                 <Show when={!hasLive()}>
                   <Empty firstRun={deliveries.length === 0} />
                 </Show>
@@ -529,7 +559,8 @@ const DeliveriesPage = () => {
                   deliveries={deliveries}
                   online={online()}
                   select={select}
-                  sendAgain={() => {
+                  sendAgain={(delivery) => {
+                    setPicked(delivery.recipients.map((person) => person.id));
                     filesInput?.click();
                   }}
                 />

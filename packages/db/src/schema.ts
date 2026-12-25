@@ -388,6 +388,62 @@ export const connection = sqliteTable(
   ],
 );
 
+// One row per person a delivery was sent to by name, inserted with the
+// delivery. It gives access only while its connection is accepted. Rules in
+// apps/api/src/inbox.ts.
+export const deliveryRecipient = sqliteTable(
+  "delivery_recipient",
+  {
+    deliveryId: text("delivery_id")
+      .$type<DeliveryId>()
+      .notNull()
+      .references(() => delivery.id),
+    recipientId: text("recipient_id")
+      .$type<UserId>()
+      .notNull()
+      .references(() => user.id, { onDelete: "cascade" }),
+    connectionId: text("connection_id")
+      .$type<ConnectionId>()
+      .notNull()
+      .references(() => connection.id, { onDelete: "cascade" }),
+    // A delivery's files never change, and every desktop client polls its
+    // inbox, so the list reads these instead of up to 1,000 transfers each.
+    fileCount: integer("file_count").notNull(),
+    totalBytes: integer("total_bytes").notNull(),
+    // The recipient_download rows with a savedAt, counted by the batch that
+    // writes them.
+    filesSaved: integer("files_saved").default(0).notNull(),
+    startedAt: integer("started_at", { mode: "timestamp_ms" }),
+    // Set when the recipient takes it off their inbox. The sender isn't told.
+    hiddenAt: integer("hidden_at", { mode: "timestamp_ms" }),
+    createdAt: timestamps.createdAt,
+  },
+  (table) => [
+    primaryKey({ columns: [table.deliveryId, table.recipientId] }),
+    index("delivery_recipient_recipientId_createdAt_idx").on(table.recipientId, table.createdAt),
+  ],
+);
+
+// What a named recipient's own client reported about one file. `download`
+// stays the link's, whose holder could be anyone.
+export const recipientDownload = sqliteTable(
+  "recipient_download",
+  {
+    transferId: text("transfer_id")
+      .$type<TransferId>()
+      .notNull()
+      .references(() => transfer.id),
+    recipientId: text("recipient_id")
+      .$type<UserId>()
+      .notNull()
+      .references(() => user.id, { onDelete: "cascade" }),
+    startedAt: integer("started_at", { mode: "timestamp_ms" }).notNull(),
+    // Set once the client has the whole file on disk.
+    savedAt: integer("saved_at", { mode: "timestamp_ms" }),
+  },
+  (table) => [primaryKey({ columns: [table.transferId, table.recipientId] })],
+);
+
 // One row per email a sender asked Tranzfer to send about a delivery. The
 // recipient's address is not stored: the send runs in the request's
 // waitUntil with the address in memory, and the sender's page already knows

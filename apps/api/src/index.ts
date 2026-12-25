@@ -22,6 +22,7 @@ import { Connections } from "./connections";
 import { Deliveries } from "./deliveries";
 import { Emails, sendWelcome } from "./emails";
 import { FileRequests } from "./file-requests";
+import { Inbox } from "./inbox";
 import { Interest } from "./interest";
 import { LinkTokens } from "./link-tokens";
 import { Plans } from "./plans";
@@ -165,6 +166,7 @@ export default ApiWorker.make(
       billing,
       Connections.layer.pipe(Layer.provideMerge(Emails.layer({ appUrl: origin, background }))),
       FileRequests.layer.pipe(Layer.provideMerge(Transfers.layer)),
+      Inbox.layer,
       Interest.layer({ appUrl: origin }),
     ).pipe(
       Layer.provideMerge(Deliveries.layer),

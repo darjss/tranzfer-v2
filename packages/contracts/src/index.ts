@@ -4,6 +4,7 @@ export * from "./billing";
 export * from "./connection";
 export * from "./delivery";
 export * from "./email";
+export * from "./inbox";
 export * from "./interest";
 export * from "./link";
 export * from "./request";

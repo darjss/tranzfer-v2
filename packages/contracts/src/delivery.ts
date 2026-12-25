@@ -1,6 +1,8 @@
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 
+import { ConnectionId } from "./connection";
+
 export const DeliveryId = Schema.String.check(Schema.isUUID()).pipe(Schema.brand("DeliveryId"));
 export type DeliveryId = typeof DeliveryId.Type;
 
@@ -22,6 +24,8 @@ export const maxNameBytes = 255;
 export const maxPathBytes = 1024;
 export const maxTitleLength = 200;
 export const maxNoteLength = 500;
+/** The most people one delivery names, and the most addresses one email send takes. */
+export const maxRecipients = 10;
 
 /** The last name in a delivery path: the file name, without its folders. */
 export const basename = (path: string) => path.split("/").at(-1) ?? path;
@@ -74,6 +78,13 @@ export const NewDelivery = Schema.Struct({
     ),
   ),
   id: DeliveryId,
+  /** Connected people who get it in their inbox. The link works either way. */
+  recipients: Schema.optional(
+    Schema.Array(ConnectionId).check(
+      Schema.isMaxLength(maxRecipients),
+      Schema.makeFilter((ids) => new Set(ids).size === ids.length || "recipients must be unique"),
+    ),
+  ),
   retentionDays: RetentionDays,
   title: DeliveryTitle,
 });
@@ -98,9 +109,10 @@ export const Transfer = Schema.Struct({
 export type Transfer = typeof Transfer.Type;
 
 /**
- * What the recipient's browser has reported, for the sender only. Bytes go
+ * What browsers holding the link have reported, for the sender only. Bytes go
  * from storage straight to the recipient, so the server never sees a download;
  * only the folder save reports a finished file. Anything else stays "started".
+ * People named in `recipients` are counted there, never here.
  */
 export const DeliveryDownload = Schema.Struct({
   filesSaved: Schema.Int,
@@ -108,6 +120,30 @@ export const DeliveryDownload = Schema.Struct({
   startedAt: Schema.DateFromString,
 });
 export type DeliveryDownload = typeof DeliveryDownload.Type;
+
+/**
+ * How far one named person got, from what their own client reported.
+ * `received`: every file is saved on their side. `downloading`: at least one
+ * file began. `disconnected`: the connection ended before they received it, so
+ * it left their inbox. That reads the same whoever ended it, and however.
+ */
+export const RecipientStatus = Schema.Literals([
+  "notOpened",
+  "downloading",
+  "received",
+  "disconnected",
+]);
+export type RecipientStatus = typeof RecipientStatus.Type;
+
+/** A person a delivery is for, as its sender sees them. */
+export const DeliveryRecipient = Schema.Struct({
+  email: Schema.String,
+  /** The connection it was sent through. */
+  id: ConnectionId,
+  name: Schema.String,
+  status: RecipientStatus,
+});
+export type DeliveryRecipient = typeof DeliveryRecipient.Type;
 
 /** Who sent a delivery that came in through a request link. Email is optional. */
 export const DeliveryUploader = Schema.Struct({
@@ -127,6 +163,8 @@ export const Delivery = Schema.Struct({
   note: Schema.String,
   /** How many times the link showed its files. Download clicks and refused loads don't count. */
   openCount: Schema.Int,
+  /** The people it was sent to by name. Empty when it is only a link. */
+  recipients: Schema.Array(DeliveryRecipient),
   retentionDays: RetentionDays,
   status: DeliveryStatus,
   title: Schema.String,

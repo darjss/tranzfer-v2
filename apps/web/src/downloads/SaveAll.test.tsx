@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from "@effect/vitest";
+import { afterEach, describe, expect, it } from "@effect/vitest";
 import { assertBudget, captureArtifact } from "@solidjs/diagnostics";
 import "@solidjs/diagnostics/vitest";
 import { cleanup, fireEvent, render, screen, within } from "@solidjs/testing-library";
@@ -7,7 +7,9 @@ import {
   Authenticated,
   CurrentPrincipal,
   LinkLocked,
+  DeliveryId,
   LinkToken,
+  TransferId,
   UnlockToken,
   UserId,
   WrongPassword,
@@ -19,15 +21,26 @@ import * as ManagedRuntime from "effect/ManagedRuntime";
 import * as HttpServerRequest from "effect/http/HttpServerRequest";
 import * as RpcTest from "effect/rpc/RpcTest";
 import { flush } from "solid-js";
+import { vi } from "vite-plus/test";
 
 import { ApiClient } from "../api/client";
 import { RuntimeContext } from "../api/solid-effect";
 import { Uploads } from "../uploads/uploads";
-import type { Folder, SavedFile } from "./save-folder";
+import type { Folder, Remembered, SavedFile } from "./save-folder";
 import { LinkPage } from "../routes/d/[token]";
 import { Previews, previewKind } from "./Previews";
 import { SaveAll } from "./SaveAll";
 import { Unlock } from "./Unlock";
+
+// jsdom has no IndexedDB. This remembers what a save did across renders, like a reload.
+const remembered = vi.hoisted(() => new Map<string, Remembered>());
+vi.mock("idb-keyval", () => ({
+  createStore: () => undefined,
+  get: async (key: string) => await Promise.resolve(remembered.get(key)),
+  set: async (key: string, value: Remembered) => {
+    await Promise.resolve(remembered.set(key, value));
+  },
+}));
 
 const source = new Map([
   ["Card/A001/clip1.mov", 3000],
@@ -82,24 +95,40 @@ const makeDisk = () => {
       return await Promise.resolve(folderAt(`${prefix}${child}/`, child));
     },
     getFileHandle: async (child) => {
-      const path = `${prefix}${child}`;
+      // Names differ by case only on Linux; macOS and Windows open the same file.
+      const wanted = `${prefix}${child}`;
+      const path =
+        [...files.keys()].find((known) => known.toLowerCase() === wanted.toLowerCase()) ?? wanted;
       files.set(path, files.get(path) ?? new Uint8Array());
       return await Promise.resolve(fileAt(path));
     },
+    isSameEntry: async (other) => await Promise.resolve(other === root),
     name,
   });
-  return { files, folders, root: folderAt("", "Recipient") };
+  const root = folderAt("", "Recipient");
+  return { files, folders, root };
 };
 
 // A link with a password: the right one trades for this unlock, and only it opens the link.
 const UNLOCK = UnlockToken.make("unlock-token");
 const TOKEN = LinkToken.make("token");
 
+// The same delivery in a named person's inbox, where a transfer id stands for a file.
+const inboxFiles = delivery.files.map(({ path, size }) => ({
+  id: TransferId.make(crypto.randomUUID()),
+  path,
+  saved: false,
+  size,
+}));
+const inboxPath = (id: TransferId) => inboxFiles.find((file) => file.id === id)?.path ?? "";
+
 const makeWorld = (options: { locked?: boolean } = {}) => {
   const reports: string[] = [];
   // The unlock each call carried, in order.
   const opens: (string | undefined)[] = [];
   const reportUnlocks: (string | undefined)[] = [];
+  // The files the inbox signed, in order.
+  const signs: string[] = [];
   const api = Layer.effect(ApiClient, RpcTest.makeClient(Api)).pipe(
     Layer.provide(
       Api.toLayer(
@@ -116,12 +145,15 @@ const makeWorld = (options: { locked?: boolean } = {}) => {
           FinalizeTransfer: () => Effect.die("unused"),
           GetBilling: () => Effect.die("unused"),
           GetMe: () => Effect.die("unused"),
+          HideInboxDelivery: () => Effect.die("unused"),
           InviteConnection: () => Effect.die("unused"),
           JoinInterest: () => Effect.die("unused"),
           ListConnections: () => Effect.die("unused"),
           ListDeliveries: () => Effect.die("unused"),
           ListDeliveryEmails: () => Effect.die("unused"),
           ListFileRequests: () => Effect.succeed([]),
+          ListInbox: () => Effect.succeed([]),
+          ListInboxFiles: () => Effect.succeed(inboxFiles),
           OpenBillingPortal: () => Effect.die("unused"),
           OpenFileRequest: () => Effect.die("unused"),
           OpenLink: ({ unlock }) =>
@@ -138,9 +170,23 @@ const makeWorld = (options: { locked?: boolean } = {}) => {
               reports.push(`${event} ${path}`);
               reportUnlocks.push(unlock);
             }),
+          ReportInboxDownload: ({ event, transferId }) =>
+            Effect.sync(() => {
+              reports.push(`${event} ${inboxPath(transferId)}`);
+            }),
           RequestUploads: () => Effect.die("unused"),
           SendDeliveryEmail: () => Effect.die("unused"),
           SetLinkPassword: () => Effect.die("unused"),
+          SignInboxDownload: ({ transferId }) =>
+            Effect.sync(() => {
+              const path = inboxPath(transferId);
+              signs.push(path);
+              return {
+                expiresAt: new Date("2026-10-12T08:00:00Z"),
+                headers: {},
+                url: `https://r2.test/${path}`,
+              };
+            }),
           SignRequestUpload: () => Effect.die("unused"),
           SignUpload: () => Effect.die("unused"),
           StartCheckout: () => Effect.die("unused"),
@@ -190,28 +236,37 @@ const makeWorld = (options: { locked?: boolean } = {}) => {
     reportUnlocks,
     reports,
     runtime: ManagedRuntime.make(Layer.mergeAll(api, uploads).pipe(Layer.provide(request))),
+    signs,
   };
 };
 
 afterEach(() => {
   cleanup();
+  remembered.clear();
   vi.restoreAllMocks();
   window.showDirectoryPicker = undefined;
 });
 
 describe("SaveAll", () => {
   // A link without a password saves as it always did; with one, every call
-  // carries the page's unlock.
+  // carries the page's unlock. From an inbox it signs by transfer id, and only
+  // the files it still needs.
   it.each([
-    { locked: false, unlock: undefined },
-    { locked: true, unlock: UNLOCK },
+    { locked: false, unlock: undefined, viaLink: true },
+    { locked: true, unlock: UNLOCK, viaLink: true },
+    { locked: true, unlock: undefined, viaLink: false },
   ])(
-    "fills a picked folder, skipping finished files and resuming partial ones (locked: $locked)",
-    async ({ locked, unlock }) => {
+    "fills a picked folder, skipping finished files and resuming partial ones (locked: $locked, via the link: $viaLink)",
+    async ({ locked, unlock, viaLink }) => {
       const disk = makeDisk();
       // A reload left clip1 whole and clip2 two thousand bytes in.
       disk.files.set("Card/A001/clip1.mov", bytesOf("Card/A001/clip1.mov"));
       disk.files.set("Card/A001/clip2.mov", bytesOf("Card/A001/clip2.mov").slice(0, 2000));
+      const deliveryId = DeliveryId.make(crypto.randomUUID());
+      remembered.set(viaLink ? TOKEN : deliveryId, {
+        names: new Map([...source.keys()].map((path) => [path, path])),
+        root: disk.root,
+      });
       window.showDirectoryPicker = async () => await Promise.resolve(disk.root);
       const ranges = new Map<string, string | null>();
       vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
@@ -223,10 +278,13 @@ describe("SaveAll", () => {
           new Response(bytesOf(path).slice(from), { status: range === null ? 200 : 206 }),
         );
       });
-      const { opens, reports, reportUnlocks, runtime } = makeWorld({ locked });
+      const { opens, reports, reportUnlocks, runtime, signs } = makeWorld({ locked });
       render(() => (
         <RuntimeContext value={runtime}>
-          <SaveAll access={{ token: TOKEN, unlock }} delivery={delivery} />
+          <SaveAll
+            access={viaLink ? { token: TOKEN, unlock } : { deliveryId }}
+            delivery={delivery}
+          />
         </RuntimeContext>
       ));
 
@@ -258,8 +316,9 @@ describe("SaveAll", () => {
           [...source.keys()].flatMap((path) => [`saved ${path}`, `started ${path}`]).toSorted(),
         );
       });
-      expect(new Set(opens)).toEqual(new Set([unlock]));
-      expect(new Set(reportUnlocks)).toEqual(new Set([unlock]));
+      expect(new Set(opens)).toEqual(new Set(viaLink ? [unlock] : []));
+      expect(new Set(reportUnlocks)).toEqual(new Set(viaLink ? [unlock] : []));
+      expect(signs.toSorted()).toEqual(viaLink ? [] : [...ranges.keys()].toSorted());
       expect(artifact).toHaveNoDiagnostics();
       // Idle to saving to done flips the three panes' hidden bindings. Every progress report
       // (start and end of each file) re-runs only the counts, the current path
@@ -268,6 +327,57 @@ describe("SaveAll", () => {
       await runtime.dispose();
     },
   );
+
+  // Ways a second delivery could spoil files already in the folder: a same-size
+  // file counts as saved, a shorter one gets the new bytes appended, a longer
+  // one is overwritten, and two names differing only by case share one file.
+  it("never touches files another delivery left in the folder", async () => {
+    const disk = makeDisk();
+    const theirs = new Map([
+      ["Card/A001/clip1.mov", new Uint8Array(3000).fill(1)],
+      ["Card/A001/clip2.mov", new Uint8Array(2000).fill(2)],
+      ["Card/B002/clip3.mov", new Uint8Array(9000).fill(3)],
+      ["NOTES.txt", new Uint8Array(10).fill(4)],
+    ]);
+    for (const [path, content] of theirs) {
+      disk.files.set(path, content);
+    }
+    window.showDirectoryPicker = async () => await Promise.resolve(disk.root);
+    const asked: string[] = [];
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const path = new Request(input).url.replace("https://r2.test/", "");
+      asked.push(`${path} ${new Headers(init?.headers).get("range") ?? "whole"}`);
+      return await Promise.resolve(new Response(bytesOf(path)));
+    });
+    const { runtime } = makeWorld();
+    const access = { deliveryId: DeliveryId.make(crypto.randomUUID()) };
+    const save = async () => {
+      render(() => (
+        <RuntimeContext value={runtime}>
+          <SaveAll access={access} delivery={delivery} />
+        </RuntimeContext>
+      ));
+      screen.getByRole("button", { name: "Download all" }).click();
+      expect(await screen.findByRole("status")).toHaveTextContent("All 4 files are in Recipient.");
+      cleanup();
+    };
+    const expected = Object.fromEntries([
+      ...theirs,
+      ["Card/A001/clip1 (2).mov", bytesOf("Card/A001/clip1.mov")],
+      ["Card/A001/clip2 (2).mov", bytesOf("Card/A001/clip2.mov")],
+      ["Card/B002/clip3 (2).mov", bytesOf("Card/B002/clip3.mov")],
+      ["notes (2).txt", bytesOf("notes.txt")],
+    ]);
+    await save();
+    expect(Object.fromEntries(disk.files)).toEqual(expected);
+    expect(asked.toSorted()).toEqual([...source.keys()].map((path) => `${path} whole`).toSorted());
+
+    // Saving the same delivery again finds its own copies and fetches nothing.
+    await save();
+    expect(Object.fromEntries(disk.files)).toEqual(expected);
+    expect(asked).toHaveLength(source.size);
+    await runtime.dispose();
+  });
 
   it("tells a save that outlived its unlock to unlock again", async () => {
     window.showDirectoryPicker = async () => await Promise.resolve(makeDisk().root);

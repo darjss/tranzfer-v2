@@ -6,9 +6,11 @@ import {
   plans,
   RateLimited,
   rateLimits,
+  RecipientNotConnected,
   RetentionNotInPlan,
 } from "@tranzfer/contracts";
 import type {
+  ConnectionId,
   Delivery,
   DeliveryId,
   DeliveryRefused,
@@ -32,7 +34,7 @@ import * as Option from "effect/Option";
 import * as Result from "effect/Result";
 
 import { Analytics } from "./analytics";
-import { downloadsOf, loadDelivery, toView } from "./delivery-views";
+import { deliveryParts, downloadsOf, loadDelivery, toView } from "./delivery-views";
 import type { DeliveryRow } from "./delivery-views";
 import { LinkTokens, newLinkId } from "./link-tokens";
 import { hashPassword } from "./passwords";
@@ -71,37 +73,29 @@ interface Origin {
 const direct: Origin = { requestId: null, uploaderEmail: null, uploaderName: null };
 
 /**
- * An upload through a file request. `condition` joins the statement that
- * inserts the delivery, so the request's own rules hold when uploads race.
- * `explain` runs when that statement inserted nothing and the owner's own
- * limits do not explain it. It fails with why the request refused, or succeeds
- * when nothing it can name did.
+ * Rules a delivery has besides its sender's limits: an upload through a file
+ * request, or people it names. `condition` joins the statement that inserts
+ * the delivery, so the rules hold when others race. `explain` runs when that
+ * statement inserted nothing and the owner's own limits do not explain it. It
+ * fails with why the rules refused, or succeeds when nothing it can name did.
  */
 export interface Intake<E> {
-  readonly origin: {
-    readonly requestId: RequestId;
-    readonly uploaderEmail: string | null;
-    readonly uploaderName: string;
-  };
+  readonly origin: Origin;
   readonly condition: (requestedBytes: number, now: number) => SQL;
   readonly explain: (requestedBytes: number) => Effect.Effect<void, E>;
 }
 
-// A retried create replays only when every field matches.
-const sameDelivery = (
-  senderId: UserId,
-  input: NewDelivery,
-  origin: Origin,
-  row: typeof schema.delivery.$inferSelect & {
-    readonly transfers: readonly (typeof schema.transfer.$inferSelect)[];
-  },
-) =>
+// A retried create replays only when every field matches. The people it names
+// match by connection, whatever became of the connection since.
+const sameDelivery = (senderId: UserId, input: NewDelivery, origin: Origin, row: DeliveryRow) =>
   row.senderId === senderId &&
   row.requestId === origin.requestId &&
   row.uploaderName === origin.uploaderName &&
   row.uploaderEmail === origin.uploaderEmail &&
   row.retentionDays === input.retentionDays &&
   row.title === input.title &&
+  row.recipients.length === (input.recipients?.length ?? 0) &&
+  row.recipients.every((named) => input.recipients?.includes(named.connectionId)) &&
   row.transfers.length === input.files.length &&
   input.files.every((file) =>
     row.transfers.some(
@@ -118,12 +112,22 @@ const sameDelivery = (
 export class Deliveries extends Context.Service<
   Deliveries,
   {
+    /**
+     * Named recipients must all be connected to the sender when it lands. A
+     * retry of a create that landed returns it even if a connection ended
+     * since; one that never landed is refused and creates nothing.
+     */
     readonly create: (
       senderId: UserId,
       input: NewDelivery,
     ) => Effect.Effect<
       Delivery,
-      DeliveryConflict | DeliveryRefused | OverPlanLimit | RateLimited | RetentionNotInPlan
+      | DeliveryConflict
+      | DeliveryRefused
+      | OverPlanLimit
+      | RateLimited
+      | RecipientNotConnected
+      | RetentionNotInPlan
     >;
     /** Bytes of the sender's deliveries that are open, or ready and not yet expired. */
     readonly activeBytes: (senderId: UserId) => Effect.Effect<number>;
@@ -292,6 +296,30 @@ export class Deliveries extends Context.Service<
             : []),
         );
 
+      // The sender's accepted connections among these ids. An accepted one has
+      // no block, and reading only the status keeps a block looking like a
+      // removal.
+      const connectedAmong = (senderId: UserId, ids: readonly ConnectionId[]) =>
+        and(
+          inArray(schema.connection.id, sql`(select value from json_each(${JSON.stringify(ids)}))`),
+          eq(schema.connection.status, "accepted"),
+          or(eq(schema.connection.inviterId, senderId), eq(schema.connection.inviteeId, senderId)),
+        );
+
+      const toPeople = (senderId: UserId, ids: readonly ConnectionId[]) => {
+        const connected = db.$count(schema.connection, connectedAmong(senderId, ids));
+        return {
+          condition: () => sql`${connected} = ${ids.length}`,
+          explain: () =>
+            Effect.gen(function* explainRecipients() {
+              if ((yield* connected) < ids.length) {
+                return yield* new RecipientNotConnected();
+              }
+            }),
+          origin: direct,
+        };
+      };
+
       // A retried create finds its delivery again: the same one back, or a
       // conflict when the id belongs to different content.
       const replay = Effect.fn("Deliveries.replay")(function* replay(
@@ -364,6 +392,25 @@ export class Deliveries extends Context.Service<
                 ),
               ),
               db.insert(schema.link).values({ deliveryId: input.id, id: linkId }),
+              ...(input.recipients === undefined
+                ? []
+                : [
+                    db.insert(schema.deliveryRecipient).select((qb) =>
+                      qb
+                        .select({
+                          connectionId: schema.connection.id,
+                          deliveryId: sql<DeliveryId>`${input.id}`.as("delivery_id"),
+                          fileCount: sql<number>`${input.files.length}`.as("file_count"),
+                          recipientId:
+                            sql<UserId>`iif(${schema.connection.inviterId} = ${senderId}, ${schema.connection.inviteeId}, ${schema.connection.inviterId})`.as(
+                              "recipient_id",
+                            ),
+                          totalBytes: sql<number>`${requestedBytes}`.as("total_bytes"),
+                        })
+                        .from(schema.connection)
+                        .where(connectedAmong(senderId, input.recipients ?? [])),
+                    ),
+                  ]),
             ]),
           );
           if (Result.isSuccess(inserted)) {
@@ -395,7 +442,7 @@ export class Deliveries extends Context.Service<
               Effect.fail(new DeliveryConflict()),
             ),
             // A limit a concurrent create filled names the refusal; nothing
-            // naming it means the request refused, or a real database fault.
+            // naming it means the intake refused, or a real database fault.
             Match.orElse(() =>
               admit(senderId, plan, requestedBytes, now).pipe(
                 Effect.andThen(intake?.explain(requestedBytes) ?? Effect.void),
@@ -484,7 +531,12 @@ export class Deliveries extends Context.Service<
               requestedDays: input.retentionDays,
             });
           }
-          const delivery = yield* insert(senderId, plan, input);
+          const delivery = yield* insert(
+            senderId,
+            plan,
+            input,
+            input.recipients === undefined ? undefined : toPeople(senderId, input.recipients),
+          );
           yield* analytics.capture("delivery_created", senderId, {
             bytes: input.files.reduce((total, file) => total + file.size, 0),
             files: input.files.length,
@@ -496,7 +548,7 @@ export class Deliveries extends Context.Service<
             limit: 50,
             orderBy: { createdAt: "desc" },
             where: { clearedAt: { isNull: true }, senderId },
-            with: { link: true, transfers: { orderBy: { path: "asc" } } },
+            with: deliveryParts,
           });
           yield* Effect.annotateCurrentSpan("delivery.count", rows.length);
           const downloads = yield* downloadsOf(
@@ -517,7 +569,7 @@ export class Deliveries extends Context.Service<
           }
           const rows = yield* db.query.delivery.findMany({
             where: { id: { in: [...deliveryIds] }, requestId },
-            with: { link: true, transfers: { orderBy: { path: "asc" } } },
+            with: deliveryParts,
           });
           return yield* Effect.forEach(rows, (row) => toView(tokens, row, null));
         }, dieOnDatabaseError),
