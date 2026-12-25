@@ -32,11 +32,7 @@ export const paidPlansOpen = Effect.gen(function* paidPlansOpen() {
 }).pipe(Effect.orDie);
 
 export const polarClient = (access: Effect.Success<typeof polarAccess>) =>
-  Layer.mergeAll(
-    FetchHttpClient.layer,
-    Polar.PolarProtocol,
-    Layer.succeed(Polar.Credentials, Effect.succeed(access)),
-  );
+  Layer.mergeAll(FetchHttpClient.layer, Layer.succeed(Polar.Credentials, Effect.succeed(access)));
 
 /**
  * One recurring product per paid plan, shared by every non-production stage

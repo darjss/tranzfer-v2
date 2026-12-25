@@ -12,15 +12,15 @@
     "interest:notify": "node --import ./node_modules/alchemy/bin/register-oxc.js scripts/interest-notify.ts"
   },
   "dependencies": {
-    "@alchemy.run/axiom": "2.0.0-beta.87",
-    "@alchemy.run/better-auth": "2.0.0-beta.87",
-    "@alchemy.run/cloudflare": "2.0.0-beta.87",
-    "@distilled.cloud/aws": "1.0.0-rc.20",
-    "@distilled.cloud/polar": "1.0.0-rc.20",
+    "@alchemy.run/axiom": "2.0.0-beta.88",
+    "@alchemy.run/better-auth": "2.0.0-beta.88",
+    "@alchemy.run/cloudflare": "2.0.0-beta.88",
+    "@distilled.cloud/aws": "1.0.0-rc.23",
+    "@distilled.cloud/polar": "1.0.0-rc.23",
     "@polar-sh/sdk": "1.0.2",
     "@tranzfer/contracts": "workspace:*",
     "@tranzfer/db": "workspace:*",
-    "alchemy": "2.0.0-beta.87",
+    "alchemy": "2.0.0-beta.88",
     "better-auth": "1.7.7",
     "drizzle-orm": "catalog:",
     "effect": "catalog:"
