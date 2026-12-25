@@ -1,12 +1,23 @@
-import { createHash, randomUUID } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 
 import { expect, layer } from "@effect/vitest";
-import { DeliveryId, LinkToken, partSize, TransferId, UploadRequest } from "@tranzfer/contracts";
+import {
+  DeliveryId,
+  DesktopCode,
+  LinkToken,
+  partSize,
+  TransferId,
+  UploadRequest,
+} from "@tranzfer/contracts";
 import type { NewDelivery } from "@tranzfer/contracts";
 import * as Effect from "effect/Effect";
 import * as Predicate from "effect/Predicate";
 import * as Schedule from "effect/Schedule";
+import * as Schema from "effect/Schema";
+import * as FetchHttpClient from "effect/http/FetchHttpClient";
+import * as RpcSerialization from "effect/rpc/RpcSerialization";
 
+import { apiClient } from "../src/client";
 import { Target } from "../src/target";
 
 const MIB = 1024 * 1024;
@@ -530,6 +541,76 @@ layer(Target.layer)("staging deliveries", (it) => {
         yield* api.RemoveConnection({ connectionId: id });
         expect(yield* find).toEqual([]);
       }),
+  );
+
+  it.effect("desktop sign-in · one code, one app, its own revocable session", () =>
+    Effect.gen(function* desktopSignIn() {
+      const { baseUrl, loginKey } = yield* Target;
+      const post = (
+        path: string,
+        body: Readonly<Record<string, string>>,
+        headers: Readonly<Record<string, string>> = {},
+      ) =>
+        Effect.promise(async () => {
+          const response = await fetch(`${baseUrl}/api/auth/${path}`, {
+            body: JSON.stringify(body),
+            headers: { "content-type": "application/json", ...headers },
+            method: "POST",
+          });
+          const session = response.headers
+            .getSetCookie()
+            .map((cookie) => cookie.split(";")[0] ?? "")
+            .find((cookie) => cookie.includes("session_token="));
+          return { json: await response.json(), session, status: response.status };
+        });
+      const secret = () => randomBytes(32).toString("base64url");
+      const s256 = (text: string) => createHash("sha256").update(text).digest("base64url");
+      const browser = yield* required(
+        (yield* post("staging-login", { key: loginKey })).session,
+        "staging-login set no session",
+      );
+      const authorize = (challenge: string, headers: Record<string, string>) =>
+        post("desktop/authorize", { challenge }, headers);
+      const own = { cookie: browser, origin: baseUrl };
+      const codeFor = (verifier: string) =>
+        Effect.map(
+          authorize(s256(verifier), own),
+          ({ json }) => Schema.decodeUnknownSync(DesktopCode)(json).code,
+        );
+
+      // Only the confirm page's own origin, with a session, gets a code.
+      const verifier = secret();
+      const refusals = yield* Effect.all([
+        authorize(s256(verifier), { origin: baseUrl }),
+        authorize(s256(verifier), { cookie: browser, origin: "https://example.com" }),
+        authorize(s256(verifier), { cookie: browser }),
+      ]);
+      expect(refusals.map(({ status }) => status)).toEqual([401, 403, 403]);
+
+      const code = yield* codeFor(verifier);
+      const exchanged = yield* post("desktop/token", { code, verifier });
+      expect(exchanged.status).toBe(200);
+      const app = yield* required(exchanged.session, "the exchange set no session");
+      expect(app).not.toBe(browser);
+      const desktop = yield* apiClient(baseUrl, app);
+      expect((yield* desktop.GetMe()).email).toBe("staging@tranzfer.app");
+
+      const replay = yield* post("desktop/token", { code, verifier });
+      expect([replay.status, replay.session]).toEqual([400, undefined]);
+
+      // A wrong verifier gets nothing and uses the code up.
+      const stolen = yield* codeFor(verifier);
+      const wrong = yield* post("desktop/token", { code: stolen, verifier: secret() });
+      const late = yield* post("desktop/token", { code: stolen, verifier });
+      expect([wrong.status, late.status]).toEqual([400, 400]);
+
+      // Signing the app out ends its session at once and leaves the browser's.
+      const signedOut = yield* post("sign-out", {}, { cookie: app, origin: baseUrl });
+      expect(signedOut.status).toBe(200);
+      expect((yield* Effect.flip(desktop.GetMe()))._tag).toBe("Unauthorized");
+      const browserClient = yield* apiClient(baseUrl, browser);
+      expect((yield* browserClient.GetMe()).email).toBe("staging@tranzfer.app");
+    }).pipe(Effect.provide([RpcSerialization.layerJson, FetchHttpClient.layer])),
   );
 
   it.effect("cancel · aborts remote multipart and closes signing", () =>

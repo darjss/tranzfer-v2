@@ -8,6 +8,7 @@ import { css, cx } from "styled-system/css";
 import { authClient } from "../api/auth-client";
 import { appError } from "../api/errors";
 import { bytes } from "../dashboard/format";
+import { desktopRequest, withDesktopRequest } from "../desktop/request";
 import Brand from "../landing/Brand";
 import videoEdit from "../landing/assets/video-edit.webp";
 import "../landing/landing.css";
@@ -40,6 +41,9 @@ const accessCode = () =>
   Schema.decodeUnknownOption(AccessCodeInput)(new URLSearchParams(location.search).get("code"));
 
 const destination = () => {
+  if (Option.isSome(desktopRequest())) {
+    return withDesktopRequest("/desktop/connect");
+  }
   const plan = Schema.decodeUnknownOption(PaidPlanId)(
     new URLSearchParams(location.search).get("plan"),
   );
@@ -101,6 +105,8 @@ export default function SignIn() {
     try {
       const result = await authClient.signIn.social({
         callbackURL: destination(),
+        // A refused or failed Google sign-in keeps the desktop app's request.
+        errorCallbackURL: withDesktopRequest("/sign-in"),
         provider: "google",
       });
       setFailure(result.error === null ? undefined : refusal(asRefusal(result.error), fallback));

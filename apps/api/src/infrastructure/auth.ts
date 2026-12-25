@@ -31,6 +31,7 @@ import * as HttpServerResponse from "effect/http/HttpServerResponse";
 import type { Analytics } from "../analytics";
 import { secondsUntilRoom } from "../attempts";
 import { RateLimiter } from "../rate-limiter";
+import { desktopSignIn } from "./desktop-sign-in";
 import type { Mail } from "./email";
 import { stagingLogin } from "./staging-login";
 
@@ -162,6 +163,7 @@ const providers = (stage: "production" | "staging" | "dev", d1: Effect.Effect<D1
           return yield* Effect.die(new Error("Production needs Google sign-in configured"));
         }
         return {
+          plugins: [desktopSignIn],
           secret,
           socialProviders: socialProviders.value,
         } satisfies Partial<BetterAuthProps>;
@@ -174,9 +176,12 @@ const providers = (stage: "production" | "staging" | "dev", d1: Effect.Effect<D1
         const socialProviders = yield* google;
         const testLoginKey = yield* Config.option(Config.schema(SigningSecret, "TEST_LOGIN_KEY"));
         return {
-          plugins: Option.toArray(
-            Option.map(testLoginKey, (key) => stagingLogin(Redacted.value(key), d1)),
-          ),
+          plugins: [
+            desktopSignIn,
+            ...Option.toArray(
+              Option.map(testLoginKey, (key) => stagingLogin(Redacted.value(key), d1)),
+            ),
+          ],
           secret: Option.getOrUndefined(secret),
           socialProviders: Option.getOrUndefined(socialProviders),
         } satisfies Partial<BetterAuthProps>;

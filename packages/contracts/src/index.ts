@@ -3,6 +3,7 @@ export * from "./auth";
 export * from "./billing";
 export * from "./connection";
 export * from "./delivery";
+export * from "./desktop";
 export * from "./email";
 export * from "./inbox";
 export * from "./interest";
