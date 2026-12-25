@@ -26,7 +26,7 @@ export const trayWords = (jobs: readonly Job[], card: CardStage) => {
     return "A delivery needs you";
   }
   if (jobs.some(({ state }) => JobState.guards.Waiting(state))) {
-    return "Waiting for the connection";
+    return "Waiting to continue";
   }
   return "Nothing moving";
 };

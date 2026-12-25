@@ -135,10 +135,14 @@ export const stateWords = (job: Job) => {
       `${amount} · ${paceWords(job, bytesPerSecond, inFlight)}`,
     Paused: () => `Paused. ${amount} uploaded, and it stays uploaded.`,
     Stopped: ({ file, problem }) => problemWords[problem](file ?? "a file"),
-    Waiting: ({ reason }) =>
-      reason === "offline"
+    Waiting: ({ reason }) => {
+      if (reason === "rate") {
+        return "You've sent a lot of deliveries lately. This one goes by itself once there's room for it.";
+      }
+      return reason === "offline"
         ? `Connection lost. We'll continue when you're back online. ${amount} uploaded.`
-        : `Tranzfer isn't answering. We'll keep trying. ${amount} uploaded.`,
+        : `Tranzfer isn't answering. We'll keep trying. ${amount} uploaded.`;
+    },
   })(job.state);
 };
 

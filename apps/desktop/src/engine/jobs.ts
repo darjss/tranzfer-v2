@@ -23,6 +23,8 @@ import { Session } from "./session";
 import { Uploads } from "./uploads";
 
 const LONGEST_WAIT = Duration.seconds(30);
+/** A limit counts by the hour or the day. */
+const RATE_WAIT = Duration.minutes(5);
 /** How many refusals in a row, each with a fresh signature, are an answer. */
 const REFUSALS = 5;
 /** At most two reports a second, however fast parts land. */
@@ -111,7 +113,11 @@ const make = Effect.gen(function* makeJobs() {
         } else {
           live.show(key, JobState.cases.Waiting.make({ reason: trouble.reason }));
         }
-        yield* Effect.sleep(Duration.min(Duration.seconds(2 ** misses), LONGEST_WAIT));
+        yield* Effect.sleep(
+          trouble.reason === "rate"
+            ? RATE_WAIT
+            : Duration.min(Duration.seconds(2 ** misses), LONGEST_WAIT),
+        );
         misses += 1;
       }
     }).pipe(

@@ -56,8 +56,8 @@ export const JobState = Schema.TaggedUnion({
   Moving: { bytesPerSecond: Schema.Finite, inFlight: Schema.Finite },
   Paused: {},
   Stopped: { file: Schema.NullOr(Schema.String), problem: Problem },
-  /** Continues by itself. `offline`: no connection. `busy`: a server had a bad moment. */
-  Waiting: { reason: Schema.Literals(["busy", "offline"]) },
+  /** Continues by itself. `offline`: no connection. `busy`: a server had a bad moment. `rate`: too many deliveries for now. */
+  Waiting: { reason: Schema.Literals(["busy", "offline", "rate"]) },
 });
 export type JobState = typeof JobState.Type;
 

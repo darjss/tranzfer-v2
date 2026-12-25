@@ -9,11 +9,12 @@ import * as Schedule from "effect/Schedule";
 import type { Problem } from "../shared/transfers";
 
 /**
- * Trying again may do. `offline` and `busy` last as long as they last;
+ * Trying again may do. `offline` and `busy` last as long as they last, and
+ * `rate` until older deliveries are out of the window the limit counts in;
  * `refused` is an answer, so only a few in a row are asked for again.
  */
 export class Stalled extends Data.TaggedError("Stalled")<{
-  readonly reason: "busy" | "offline" | "refused";
+  readonly reason: "busy" | "offline" | "rate" | "refused";
 }> {}
 
 /** Trying again won't do: a person has to change something first. */
@@ -37,7 +38,9 @@ export const retryQuickly = <A, R>(request: Effect.Effect<A, Trouble, R>) =>
   Effect.retry(request, {
     schedule: Schedule.exponential("1 second"),
     times: 4,
-    while: (trouble) => Predicate.isTagged(trouble, "Stalled") && trouble.reason !== "refused",
+    while: (trouble) =>
+      Predicate.isTagged(trouble, "Stalled") &&
+      (trouble.reason === "busy" || trouble.reason === "offline"),
   });
 
 const worst = (troubles: readonly Trouble[]) =>
