@@ -14,7 +14,16 @@ import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
-import { createMemo, createSignal, Errored, For, Loading, Show, useContext } from "solid-js";
+import {
+  createMemo,
+  createSignal,
+  Errored,
+  For,
+  Loading,
+  refresh,
+  Show,
+  useContext,
+} from "solid-js";
 import { css, cx } from "styled-system/css";
 
 import PhClockBold from "~icons/ph/clock-bold";
@@ -31,6 +40,7 @@ import { AskAgain } from "../../downloads/AskAgain";
 import { Previews } from "../../downloads/Previews";
 import { SaveAll } from "../../downloads/SaveAll";
 import { Unlock } from "../../downloads/Unlock";
+import { changeWords, WhatChanged } from "../../downloads/WhatChanged";
 import Brand from "../../landing/Brand";
 import Loader, { linkQuips } from "../../ui/Loader";
 import { retryTransport } from "../../api/retry";
@@ -176,7 +186,19 @@ const Delivery = (props: {
         )}
       </Show>
       <Show when={props.delivery.files.length > 1}>
-        <SaveAll access={props.access} delivery={props.delivery} />
+        <SaveAll
+          access={{ deliveryId: props.delivery.deliveryId, link: props.access }}
+          delivery={props.delivery}
+        />
+      </Show>
+      <Show when={props.delivery.changes}>
+        {(changes) => (
+          <WhatChanged
+            changes={changes()}
+            fileCount={props.delivery.files.length}
+            version={props.delivery.version}
+          />
+        )}
       </Show>
       <Previews files={props.delivery.files} />
 
@@ -195,11 +217,13 @@ const Delivery = (props: {
               })}
             >
               <PhFileBold aria-hidden="true" class={css({ boxSize: "4", color: "mut" })} />
-              <span
-                class={css({ fontFamily: "mono", fontSize: "13", truncate: true })}
-                title={file.path}
-              >
-                {file.path}
+              <span class={css({ fontFamily: "mono", fontSize: "13", minW: "0" })}>
+                <span class={css({ display: "block", truncate: true })} title={file.path}>
+                  {file.path}
+                </span>
+                <span class={css({ color: "blue" })}>
+                  {changeWords(props.delivery.changes, file.path)}
+                </span>
               </span>
               <span
                 class={css({
@@ -282,7 +306,7 @@ export const LinkPage = (props: { token: LinkToken }) => {
   // Rendered URLs expire, so a click re-opens the link for a fresh one and
   // surfaces a dead link the same way the load-time boundary does.
   const [linkError, setLinkError] = createSignal<unknown>();
-  const download = async (path: string) => {
+  const download = async (path: string, shown: SharedDelivery) => {
     const current = access();
     const exit = await runtime.runPromiseExit(ApiClient.use((api) => api.OpenLink(current)));
     if (Exit.isFailure(exit)) {
@@ -302,13 +326,24 @@ export const LinkPage = (props: { token: LinkToken }) => {
       toaster.warning({ title: message });
       return;
     }
+    const { deliveryId, version } = exit.value;
+    if (deliveryId !== shown.deliveryId) {
+      // The page lists the old files. Show the new ones before taking any.
+      void refresh(opened);
+      const { toaster } = await import("../../ui/Toasts");
+      toaster.warning({
+        description: "This page now shows it. Download the files you need from here.",
+        title: `${exit.value.senderName} sent version ${version}`,
+      });
+      return;
+    }
     const file = exit.value.files.find((candidate) => candidate.path === path);
     if (file !== undefined) {
       // Only the click is known; the browser's download manager takes it from here.
       runtime.runFork(
-        ApiClient.use((api) => api.ReportDownload({ ...current, event: "started", path })).pipe(
-          Effect.ignore({ log: true }),
-        ),
+        ApiClient.use((api) =>
+          api.ReportDownload({ ...current, deliveryId, event: "started", path }),
+        ).pipe(Effect.ignore({ log: true })),
       );
       location.assign(file.url);
     }
@@ -343,7 +378,7 @@ export const LinkPage = (props: { token: LinkToken }) => {
                   access={access()}
                   delivery={shared()}
                   download={(path) => {
-                    void download(path);
+                    void download(path, shared());
                   }}
                 />
               )}

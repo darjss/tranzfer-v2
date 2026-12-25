@@ -33,7 +33,8 @@ export const purgeEnded = Effect.gen(function* purgeEnded() {
     yield* batch([
       db
         .update(schema.delivery)
-        .set({ status: "cancelled" })
+        // It never took a link over, so whatever it was to replace can be again.
+        .set({ revives: null, status: "cancelled" })
         .where(and(inArray(schema.delivery.id, ids), eq(schema.delivery.status, "open"))),
       // Only transfers of deliveries the statement above really ended:
       // a finalize can flip one to ready between the query and here.

@@ -63,7 +63,7 @@ layer(domainLayer(storage.layer))("SharedLinks", (it) => {
       const shared = yield* links.open(token);
       expect(shared.title).toBe("Clips");
       expect(shared.files).toEqual([
-        { path: "clips/a.mov", size: 3, url: `memory://get/${file.objectKey}` },
+        { etag: "m", path: "clips/a.mov", size: 3, url: `memory://get/${file.objectKey}` },
       ]);
 
       yield* TestClock.adjust("4 days");
@@ -117,28 +117,28 @@ layer(domainLayer(storage.layer))("SharedLinks", (it) => {
       expect((yield* deliveries.view(created.id)).download).toBeNull();
 
       const startedAt = new Date(yield* Clock.currentTimeMillis);
-      yield* links.report(token, "a.mov", "started");
+      yield* links.report(token, created.id, "a.mov", "started");
       yield* TestClock.adjust("1 minute");
-      yield* links.report(token, "a.mov", "saved");
+      yield* links.report(token, created.id, "a.mov", "saved");
       yield* TestClock.adjust("1 minute");
       // Replays and resumes converge on the same row and the first save stamp.
-      yield* links.report(token, "a.mov", "saved");
-      yield* links.report(token, "a.mov", "started");
+      yield* links.report(token, created.id, "a.mov", "saved");
+      yield* links.report(token, created.id, "a.mov", "started");
       const lastAt = new Date(yield* Clock.currentTimeMillis);
       // Nothing to place: wrong path, tampered token, another sender's view.
-      yield* links.report(token, "nope.mov", "saved");
-      yield* links.report(LinkToken.make(`${token}x`), "b.mov", "saved");
+      yield* links.report(token, created.id, "nope.mov", "saved");
+      yield* links.report(LinkToken.make(`${token}x`), created.id, "b.mov", "saved");
 
       const [row] = yield* deliveries.list(dee);
       expect(row?.download).toEqual({ filesSaved: 1, lastAt, startedAt });
       expect((yield* deliveries.list(eve)).length).toBe(0);
 
-      yield* links.report(token, "b.mov", "saved");
+      yield* links.report(token, created.id, "b.mov", "saved");
       expect((yield* deliveries.view(created.id)).download?.filesSaved).toBe(2);
 
       // A link that ended takes no more reports.
       yield* TestClock.adjust("4 days");
-      yield* links.report(token, "a.mov", "started");
+      yield* links.report(token, created.id, "a.mov", "started");
       expect((yield* deliveries.view(created.id)).download?.lastAt).toEqual(lastAt);
     }),
   );
@@ -148,7 +148,9 @@ layer(domainLayer(storage.layer))("SharedLinks", (it) => {
       yield* TestClock.setTime(Date.now());
       const links = yield* SharedLinks;
       const { file, token } = yield* lockedDelivery("open-sam", null);
-      const expected = [{ path: "secret/a.mov", size: 3, url: `memory://get/${file.objectKey}` }];
+      const expected = [
+        { etag: "m", path: "secret/a.mov", size: 3, url: `memory://get/${file.objectKey}` },
+      ];
       expect((yield* links.open(token)).files).toEqual(expected);
       expect((yield* links.open(token, UnlockToken.make("junk"))).files).toEqual(expected);
       // Any password "unlocks" it, and the unlock changes nothing.
@@ -183,7 +185,7 @@ layer(domainLayer(storage.layer))("SharedLinks", (it) => {
       const shared = yield* links.open(token, unlock);
       expect(shared.title).toBe("Secret cut");
       expect(shared.files).toEqual([
-        { path: "secret/a.mov", size: 3, url: `memory://get/${file.objectKey}` },
+        { etag: "m", path: "secret/a.mov", size: 3, url: `memory://get/${file.objectKey}` },
       ]);
     }),
   );
@@ -278,8 +280,14 @@ layer(domainLayer(storage.layer))("SharedLinks", (it) => {
       const { created, token } = yield* lockedDelivery("report-sam", "report secret");
 
       // Without the unlock a report is dropped, like one for a bad token.
-      yield* links.report(token, "secret/a.mov", "started");
-      yield* links.report(token, "secret/a.mov", "started", UnlockToken.make("9999999999999.AAAA"));
+      yield* links.report(token, created.id, "secret/a.mov", "started");
+      yield* links.report(
+        token,
+        created.id,
+        "secret/a.mov",
+        "started",
+        UnlockToken.make("9999999999999.AAAA"),
+      );
       expect((yield* deliveries.view(created.id)).download).toBeNull();
 
       const { unlock } = yield* links.unlock(token, "report secret", "ip-report");
@@ -288,7 +296,7 @@ layer(domainLayer(storage.layer))("SharedLinks", (it) => {
       yield* links.open(token, unlock);
       expect((yield* deliveries.view(created.id)).download).toBeNull();
 
-      yield* links.report(token, "secret/a.mov", "started", unlock);
+      yield* links.report(token, created.id, "secret/a.mov", "started", unlock);
       expect((yield* deliveries.view(created.id)).download?.filesSaved).toBe(0);
       const { db } = yield* Database;
       const rows = yield* db.query.download.findMany({ where: { deliveryId: created.id } });

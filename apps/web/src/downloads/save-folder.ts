@@ -14,6 +14,7 @@ import * as Predicate from "effect/Predicate";
 import { createStore, get, set } from "idb-keyval";
 import type { UseStore } from "idb-keyval";
 
+import { verifyInWorker } from "../uploads/resume";
 import { ApiClient } from "../api/client";
 import type { ApiError } from "../api/errors";
 import {
@@ -137,37 +138,84 @@ const numbered = (path: string, copy: number) => {
 // macOS and Windows treat these spellings as one file.
 const spelling = (path: string) => path.normalize("NFC").toLowerCase();
 
-/** Gives every file a name in the folder that holds nothing else, and remembers it before any byte is written. */
+/** What a save has done so far. */
+export interface SaveProgress {
+  readonly bytes: number;
+  readonly current: string;
+  readonly files: number;
+  /** Files the folder already held, byte for byte. */
+  readonly kept: number;
+  /** A file saved under a new name, because its own holds something else. Empty when none was. */
+  readonly renamed: string;
+}
+
+interface Named {
+  /** Null when storage kept no hash. */
+  readonly etag: string | null;
+  readonly path: string;
+  readonly size: number;
+}
+
+/**
+ * Gives every file a name in the folder, and remembers it before any byte is
+ * written. A name is free when it holds nothing, or when every byte in it is
+ * proven to be this file's: then there is nothing to download. That file isn't
+ * this delivery's to write, so it is not remembered and stays untouched.
+ */
 const nameFiles = Effect.fn("SaveFolder.names")(function* nameFiles(
   root: Folder,
   folders: ReadonlyMap<string, Folder>,
   key: string,
-  paths: readonly string[],
+  files: readonly Named[],
+  report: (progress: SaveProgress) => void,
 ) {
   const before = yield* recall(key, root);
+  const found = { bytes: 0, kept: 0, renamed: "" };
   const names = new Map<string, string>();
   const targets: SavedFile[] = [];
   const taken = new Set([...before.values()].map(spelling));
-  for (const path of paths) {
+  for (const { etag, path, size } of files) {
     const folder = folders.get(parent(path)) ?? root;
     const open = (name: string) =>
       disk(path, async () => await folder.getFileHandle(basename(name), { create: true }));
     let name = before.get(path);
     let target = name === undefined ? undefined : yield* open(name);
+    let kept = false;
     for (let copy = 1; name === undefined || target === undefined; copy += 1) {
       const candidate = copy === 1 ? path : numbered(path, copy);
       if (!taken.has(spelling(candidate))) {
-        const found = yield* open(candidate);
+        const opened = yield* open(candidate);
+        const file = yield* disk(path, async () => await opened.getFile());
+        kept =
+          file.size > 0 &&
+          file.size === size &&
+          etag !== null &&
+          (yield* verifyInWorker({ etag, file }, (checked) => {
+            report({
+              ...found,
+              bytes: found.bytes + checked,
+              current: `Already in the folder, checking ${path}`,
+              files: found.kept,
+            });
+          }).pipe(Effect.orElseSucceed(() => undefined))) === true;
         // Empty is a name nobody used, or a save that stopped before its first commit.
-        if ((yield* disk(path, async () => await found.getFile())).size === 0) {
+        if (kept || file.size === 0) {
           name = candidate;
-          target = found;
+          target = opened;
         }
       }
     }
     taken.add(spelling(name));
-    names.set(path, name);
     targets.push(target);
+    if (kept) {
+      found.kept += 1;
+      found.bytes += size;
+    } else {
+      names.set(path, name);
+    }
+    if (name !== path) {
+      found.renamed = name;
+    }
   }
   yield* Effect.tryPromise({
     catch: deviceFailed,
@@ -175,7 +223,7 @@ const nameFiles = Effect.fn("SaveFolder.names")(function* nameFiles(
       await set(key, { names, root } satisfies Remembered, idb());
     },
   }).pipe(Effect.catch((error) => Effect.logWarning("save folder remember failed", error)));
-  return targets;
+  return { kept: found.kept, renamed: found.renamed, targets };
 });
 
 /**
@@ -299,15 +347,14 @@ const isTransient = (error: { readonly _tag: string }) =>
   Predicate.isTagged(error, "RateLimited") ||
   (error instanceof SaveStopped && error.reason === "network");
 
-/** A shared link, or a delivery in the signed-in person's inbox. */
-export type SaveAccess = LinkAccess | { readonly deliveryId: DeliveryId };
+/** A delivery in the signed-in person's inbox, or the one a shared link served when the page opened. */
+export interface SaveAccess {
+  readonly deliveryId: DeliveryId;
+  readonly link?: LinkAccess;
+}
 
 interface Source<File> {
-  /** The files and the delivery they belong to, which stays the same after a reload. */
-  readonly files: Effect.Effect<
-    { readonly deliveryId: DeliveryId; readonly files: readonly File[] },
-    ApiError | SaveStopped
-  >;
+  readonly files: Effect.Effect<readonly File[], ApiError | SaveStopped>;
   /** Runs after a failed attempt, before the next one. */
   readonly renew: Effect.Effect<unknown, ApiError | SaveStopped>;
   readonly report: (file: File, event: DownloadEvent) => Effect.Effect<void, ApiError>;
@@ -316,52 +363,53 @@ interface Source<File> {
 }
 
 // Opening a link signs every file at once, so all attempts share those URLs
-// until one fails. The link outlives the delivery when its sender revives it,
-// and the new files may differ, so a save never carries on across that.
-const fromLink = (api: ApiClient["Service"], link: LinkAccess): Source<SharedFile> => {
+// until one fails. A new version takes the link over and its files differ, so a
+// save never carries on across that.
+const fromLink = (
+  api: ApiClient["Service"],
+  link: LinkAccess,
+  deliveryId: DeliveryId,
+): Source<SharedFile> => {
   const urls = new Map<string, string>();
-  let saving: DeliveryId | undefined;
   const open = api.OpenLink(link).pipe(
-    Effect.tap(({ deliveryId, files }) => {
-      if (saving !== undefined && saving !== deliveryId) {
+    Effect.flatMap((shared) => {
+      if (shared.deliveryId !== deliveryId) {
         return new SaveStopped({ cause: undefined, path: "", reason: "changed" });
       }
-      saving = deliveryId;
-      for (const file of files) {
+      for (const file of shared.files) {
         urls.set(file.path, file.url);
       }
-      return Effect.void;
+      return Effect.succeed(shared.files);
     }),
   );
   return {
     files: open,
     renew: open,
-    report: ({ path }, event) => api.ReportDownload({ event, path, ...link }),
+    report: ({ path }, event) => api.ReportDownload({ deliveryId, event, path, ...link }),
     sign: (file) => Effect.sync(() => urls.get(file.path) ?? file.url),
   };
 };
 
 // The inbox signs one file at a time, so every attempt gets a fresh URL.
 const fromInbox = (api: ApiClient["Service"], deliveryId: DeliveryId): Source<InboxFile> => ({
-  files: Effect.map(api.ListInboxFiles({ deliveryId }), (files) => ({ deliveryId, files })),
+  files: api.ListInboxFiles({ deliveryId }),
   renew: Effect.void,
   report: ({ id }, event) => api.ReportInboxDownload({ event, transferId: id }),
   sign: ({ id }) => Effect.map(api.SignInboxDownload({ transferId: id }), ({ url }) => url),
 });
 
-const saveFrom = Effect.fn("SaveFolder.save")(function* saveFrom<
-  File extends { readonly path: string; readonly size: number },
->(
+const saveFrom = Effect.fn("SaveFolder.save")(function* saveFrom<File extends Named>(
   root: Folder,
+  deliveryId: DeliveryId,
   source: Source<File>,
-  report: (progress: { bytes: number; current: string; files: number }) => void,
+  report: (progress: SaveProgress) => void,
 ) {
-  const { deliveryId, files } = yield* retryTransport(source.files);
+  const files = yield* retryTransport(source.files);
   const paths = files.map((file) => file.path);
   const folders = yield* makeFolders(root, paths);
-  const targets = yield* nameFiles(root, folders, deliveryId, paths);
+  const { kept, renamed, targets } = yield* nameFiles(root, folders, deliveryId, files, report);
 
-  const progress = { bytes: 0, current: "", files: 0 };
+  const progress = { bytes: 0, current: "", files: 0, kept, renamed };
   let shownAt = 0;
   const show = (now: boolean) => {
     if (now || Date.now() - shownAt >= 250) {
@@ -408,15 +456,16 @@ const saveFrom = Effect.fn("SaveFolder.save")(function* saveFrom<
 
 /**
  * Saves every file of a delivery into a picked folder, recreating its
- * subfolders. Picking the same folder again after a reload carries on.
+ * subfolders. Picking the same folder again after a reload carries on, and
+ * files it holds from an earlier version aren't downloaded again.
  */
 export const saveFolder = (
   root: Folder,
   access: SaveAccess,
-  report: (progress: { bytes: number; current: string; files: number }) => void,
+  report: (progress: SaveProgress) => void,
 ) =>
   ApiClient.use((api) =>
-    "deliveryId" in access
-      ? saveFrom(root, fromInbox(api, access.deliveryId), report)
-      : saveFrom(root, fromLink(api, access), report),
+    access.link === undefined
+      ? saveFrom(root, access.deliveryId, fromInbox(api, access.deliveryId), report)
+      : saveFrom(root, access.deliveryId, fromLink(api, access.link, access.deliveryId), report),
   );

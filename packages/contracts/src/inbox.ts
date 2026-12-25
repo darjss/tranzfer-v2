@@ -8,6 +8,7 @@ export const maxInbox = 100;
 /**
  * A delivery someone sent the caller by name. `open`: still uploading, so
  * nothing in it can be listed or signed yet. Ended deliveries aren't returned.
+ * All versions of a delivery are one entry: the newest that is ready.
  */
 export const InboxDelivery = Schema.Struct({
   createdAt: Schema.DateFromString,
@@ -23,10 +24,13 @@ export const InboxDelivery = Schema.Struct({
   status: Schema.Literals(["open", "ready"]),
   title: Schema.String,
   totalBytes: Schema.Int,
+  version: Schema.Int,
 });
 export type InboxDelivery = typeof InboxDelivery.Type;
 
 export const InboxFile = Schema.Struct({
+  /** Storage's hash of every byte, to prove a file already on disk is this one. */
+  etag: Schema.NullOr(Schema.String),
   id: TransferId,
   path: Schema.String,
   /** One of the caller's own clients reported the whole file saved. */

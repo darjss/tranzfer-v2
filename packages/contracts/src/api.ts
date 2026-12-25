@@ -33,6 +33,7 @@ import {
   NewDelivery,
   SentFile,
   TransferId,
+  VersionChanges,
 } from "./delivery";
 import { DeliveryEmail, DeliveryNotShareable, SendDeliveryEmailPayload } from "./email";
 import { InboxDelivery, InboxFile } from "./inbox";
@@ -242,6 +243,12 @@ export class Api extends RpcGroup.make(
     payload: Schema.Struct({ deliveryId: DeliveryId }),
     success: Schema.Array(InboxFile),
   }).middleware(Authenticated),
+  // What changed since the version before; null for a first version.
+  Rpc.make("ListInboxChanges", {
+    error: DeliveryNotFound,
+    payload: Schema.Struct({ deliveryId: DeliveryId }),
+    success: Schema.NullOr(VersionChanges),
+  }).middleware(Authenticated),
   // A fresh download URL for one file. It never outlives the delivery.
   Rpc.make("SignInboxDownload", {
     error: Schema.Union([DeliveryNotFound, RateLimited]),
@@ -305,10 +312,12 @@ export class Api extends RpcGroup.make(
     success: LinkAsked,
   }),
   // Public and best effort: a bad or dead link, or a locked one without its
-  // unlock, records nothing and says nothing.
+  // unlock, records nothing and says nothing. So does a report about a version
+  // the link no longer serves, or saving version 1 late would count for 2.
   Rpc.make("ReportDownload", {
     payload: Schema.Struct({
       ...LinkAccess.fields,
+      deliveryId: DeliveryId,
       event: DownloadEvent,
       path: Schema.String,
     }),

@@ -1,5 +1,6 @@
 import { basename } from "@tranzfer/contracts";
 import type { SentFile } from "@tranzfer/contracts";
+import * as Arr from "effect/Array";
 import * as Effect from "effect/Effect";
 import type { ChosenFile } from "./files";
 import { verifyInWorker } from "./resume";
@@ -14,29 +15,62 @@ export interface Difference {
   readonly path: string;
 }
 
-// The same path first. A loose pick has no folders and a renamed top folder
-// changes every path, so the file name is next, preferring an equal size.
-const pair = (sent: readonly SentFile[], chosen: readonly ChosenFile[]) => {
-  const left = new Set(chosen);
-  const take = (match: (pick: ChosenFile) => boolean) => {
-    const found = [...left].find((pick) => match(pick));
-    if (found !== undefined) {
-      left.delete(found);
-    }
-    return found;
+// The same path first. A renamed top folder changes every path and a loose
+// pick has no folders, so the path below the top and the file name are next.
+// Cameras reuse names across cards, so a name counts only while one file on
+// each side has it: a wrong guess would put one clip under another's path.
+const sameFile: readonly ((path: string, size: number) => string)[] = [
+  (path) => path,
+  (path) => path.slice(path.indexOf("/") + 1),
+  (path, size) => `${size}/${basename(path)}`,
+  (path) => basename(path),
+];
+const pair = <File extends { readonly path: string; readonly size: number }>(
+  sent: readonly File[],
+  chosen: readonly ChosenFile[],
+) => {
+  const picks = new Map<string, ChosenFile>();
+  let left = chosen;
+  for (const key of sameFile) {
+    const missing = Arr.groupBy(
+      sent.filter(({ path }) => !picks.has(path)),
+      ({ path, size }) => key(path, size),
+    );
+    const found = Arr.groupBy(left, ({ file, path }) => key(path, file.size));
+    left = left.filter((pick) => {
+      const name = key(pick.path, pick.file.size);
+      const [only, ...others] = missing[name] ?? [];
+      if (only === undefined || others.length > 0 || found[name]?.length !== 1) {
+        return true;
+      }
+      picks.set(only.path, pick);
+      return false;
+    });
+  }
+  return { added: left, pairs: sent.map((file) => ({ file, pick: picks.get(file.path) })) };
+};
+
+/**
+ * A pick as the next version of a delivery that is still up: files it already
+ * had keep their paths. Nothing is hashed here, because the upload checks each
+ * byte before it reuses a stored file. Only what the pick leaves out is named.
+ */
+export const asNextVersion = (
+  current: readonly { readonly path: string; readonly size: number }[],
+  chosen: readonly ChosenFile[],
+) => {
+  const { added, pairs } = pair(current, chosen);
+  return {
+    differences: pairs.flatMap(({ file, pick }): Difference[] =>
+      pick === undefined ? [{ kind: "missing", path: file.path }] : [],
+    ),
+    files: [
+      ...pairs.flatMap(({ file, pick }) =>
+        pick === undefined ? [] : [{ file: pick.file, path: file.path }],
+      ),
+      ...added,
+    ],
   };
-  const exact = sent.map((file) => ({ file, pick: take(({ path }) => path === file.path) }));
-  const pairs = exact.map(({ file, pick }) => {
-    const named = (candidate: ChosenFile) => candidate.file.name === basename(file.path);
-    return {
-      file,
-      pick:
-        pick ??
-        take((candidate) => named(candidate) && candidate.file.size === file.size) ??
-        take(named),
-    };
-  });
-  return { added: [...left], pairs };
 };
 
 /**

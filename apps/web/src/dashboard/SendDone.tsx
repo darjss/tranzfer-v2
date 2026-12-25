@@ -315,7 +315,9 @@ export function SendDone(props: {
   const skipped = () =>
     props.delivery.transfers.reduce((sum, { id }) => sum + (transfers[id]?.skipped ?? 0), 0);
   const message = () => {
-    const { expiresAt, title } = props.delivery;
+    const { expiresAt, version } = props.delivery;
+    const title =
+      version === 1 ? props.delivery.title : `Version ${version} of ${props.delivery.title}`;
     return expiresAt === null
       ? `${title} is ready: ${url()}`
       : `${title} is ready: ${url()} Download before ${untilDate(expiresAt)}.`;
@@ -363,7 +365,9 @@ export function SendDone(props: {
           class={css({ fontSize: "17", fontWeight: "semibold", letterSpacing: "snug" })}
           id={`done-${props.delivery.id}`}
         >
-          Your files are ready
+          {props.delivery.version === 1
+            ? "Your files are ready"
+            : `Version ${props.delivery.version} is ready, same link`}
         </h2>
         <button
           aria-label="Dismiss"

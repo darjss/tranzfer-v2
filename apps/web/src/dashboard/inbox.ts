@@ -9,16 +9,30 @@ import { appError } from "../api/errors";
 import { retryTransport } from "../api/retry";
 import { runEffect } from "../api/solid-effect";
 import type { AppServices } from "../api/solid-effect";
+import { savingNow } from "../downloads/SaveAll";
 
 const POLL_MS = 30_000;
 
 /** Deliveries connected people sent to this account, read again while the page is visible. */
 export const createInbox = (runtime: ManagedRuntime.ManagedRuntime<AppServices, never>) => {
+  // A new version takes the old one's place here. While this page is still
+  // saving the old one, its row stays, because removing it ends the save.
+  let shown: readonly InboxDelivery[] = [];
   const [inbox, setInbox] = createOptimisticStore<InboxDelivery[]>(
     () =>
       runEffect(
         ApiClient.use((api) =>
-          retryTransport(api.ListInbox()).pipe(Effect.map((list) => [...list])),
+          retryTransport(api.ListInbox()).pipe(
+            Effect.map((list) => {
+              shown = [
+                ...list,
+                ...shown.filter(
+                  ({ id }) => savingNow.has(id) && !list.some((delivery) => delivery.id === id),
+                ),
+              ];
+              return [...shown];
+            }),
+          ),
         ),
       ),
     [],

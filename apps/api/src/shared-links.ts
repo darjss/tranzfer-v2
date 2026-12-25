@@ -7,6 +7,7 @@ import {
   WrongPassword,
 } from "@tranzfer/contracts";
 import type {
+  DeliveryId,
   DownloadEvent,
   LinkToken,
   RateLimited,
@@ -27,6 +28,7 @@ import { Attempts } from "./attempts";
 import { isExpired } from "./delivery-views";
 import { LinkTokens } from "./link-tokens";
 import { checkPassword } from "./passwords";
+import { changesSince } from "./revivals";
 import { downloadTtl, Storage } from "./storage";
 
 /** What anyone holding a link can do: unlock it, open it, and tell the sender what they downloaded. */
@@ -53,9 +55,13 @@ export class SharedLinks extends Context.Service<
       password: string,
       ip: string,
     ) => Effect.Effect<Unlocked, LinkNotFound | RateLimited | WrongPassword>;
-    /** Best effort: a bad, revoked, ended or still locked link, or an unknown path, records nothing. */
+    /**
+     * Best effort: a bad, revoked, ended or still locked link, an unknown path,
+     * or a delivery the link no longer serves records nothing.
+     */
     readonly report: (
       token: LinkToken,
+      deliveryId: DeliveryId,
       path: string,
       event: DownloadEvent,
       unlock?: UnlockToken,
@@ -98,7 +104,13 @@ export class SharedLinks extends Context.Service<
           const link = yield* db.query.link.findFirst({
             where: { id: linkId.value },
             with: {
-              delivery: { with: { sender: true, transfers: { orderBy: { path: "asc" } } } },
+              delivery: {
+                with: {
+                  replacement: { columns: { status: true } },
+                  sender: true,
+                  transfers: { orderBy: { path: "asc" } },
+                },
+              },
             },
           });
           if (link === undefined) {
@@ -125,14 +137,17 @@ export class SharedLinks extends Context.Service<
             "delivery.status": delivery.status,
             "delivery.total_bytes": delivery.transfers.reduce((sum, file) => sum + file.size, 0),
           });
-          if (delivery.status === "open") {
+          const now = yield* Clock.currentTimeMillis;
+          // Its files are gone, but new ones are on their way to this link.
+          const comingBack =
+            isExpired(delivery.expiresAt, now) && delivery.replacement?.status === "open";
+          if (delivery.status === "open" || comingBack) {
             yield* Effect.annotateCurrentSpan("link.refused", "notReady");
             return yield* new LinkNotReady({
               senderName: delivery.sender.name,
               title: delivery.title,
             });
           }
-          const now = yield* Clock.currentTimeMillis;
           if (delivery.expiresAt === null) {
             // Finalize sets status and expiry in one statement.
             return yield* Effect.die(new Error(`Ready delivery ${delivery.id} has no expiry`));
@@ -147,10 +162,16 @@ export class SharedLinks extends Context.Service<
           }
           const ttl = downloadTtl(delivery.expiresAt, now);
           const files = yield* Effect.forEach(delivery.transfers, (transfer) =>
-            storage
-              .signDownload(transfer.objectKey, basename(transfer.path), ttl)
-              .pipe(Effect.map(({ url }) => ({ path: transfer.path, size: transfer.size, url }))),
+            storage.signDownload(transfer.objectKey, basename(transfer.path), ttl).pipe(
+              Effect.map(({ url }) => ({
+                etag: transfer.etag,
+                path: transfer.path,
+                size: transfer.size,
+                url,
+              })),
+            ),
           );
+          const changes = yield* changesSince(db, delivery.revives, delivery.transfers);
           if (pageLoad) {
             // One statement, so concurrent loads each add one. Not idempotent: a
             // client retry whose first try got here counts twice.
@@ -161,12 +182,14 @@ export class SharedLinks extends Context.Service<
             yield* analytics.capture("link_opened", delivery.senderId, { kind: "delivery" });
           }
           return {
+            changes,
             deliveryId: delivery.id,
             expiresAt: delivery.expiresAt,
             files,
             note: delivery.note,
             senderName: delivery.sender.name,
             title: delivery.title,
+            version: delivery.version,
           };
         }, dieOnDatabaseError),
 
@@ -174,6 +197,7 @@ export class SharedLinks extends Context.Service<
         // last one; "saved" also stamps the file once and keeps that stamp.
         report: Effect.fn("SharedLinks.report")(function* report(
           token: LinkToken,
+          deliveryId: DeliveryId,
           path: string,
           event: DownloadEvent,
           unlock?: UnlockToken,
@@ -212,6 +236,7 @@ export class SharedLinks extends Context.Service<
                 .where(
                   and(
                     eq(schema.link.id, linkId.value),
+                    eq(schema.link.deliveryId, deliveryId),
                     isNull(schema.link.revokedAt),
                     eq(schema.delivery.status, "ready"),
                     gt(schema.delivery.expiresAt, now),

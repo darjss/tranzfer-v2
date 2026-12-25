@@ -1,6 +1,6 @@
 import * as Schema from "effect/Schema";
 
-import { DeliveryId, maxAskNoteLength } from "./delivery";
+import { DeliveryId, maxAskNoteLength, VersionChanges } from "./delivery";
 import { EmailAddress } from "./interest";
 
 /** A shared link's or file request's credential, `${linkId}.${hmac}`. Only the API mints one. */
@@ -16,6 +16,8 @@ export const LinkAccess = Schema.Struct({ token: LinkToken, unlock: Schema.optio
 export type LinkAccess = typeof LinkAccess.Type;
 
 export const SharedFile = Schema.Struct({
+  /** Storage's hash of every byte, to prove a file already on disk is this one. */
+  etag: Schema.NullOr(Schema.String),
   path: Schema.String,
   size: Schema.Int,
   url: Schema.String,
@@ -24,13 +26,16 @@ export type SharedFile = typeof SharedFile.Type;
 
 /** What a recipient sees. Download URLs never outlive the link. */
 export const SharedDelivery = Schema.Struct({
-  /** Changes when the sender revives an expired link, because the files behind it do. */
+  /** Against the version before; null for the first. */
+  changes: Schema.NullOr(VersionChanges),
+  /** Changes with every new version, because the files behind the link do. */
   deliveryId: DeliveryId,
   expiresAt: Schema.NullOr(Schema.DateFromString),
   files: Schema.Array(SharedFile),
   note: Schema.String,
   senderName: Schema.String,
   title: Schema.String,
+  version: Schema.Int,
 });
 export type SharedDelivery = typeof SharedDelivery.Type;
 
