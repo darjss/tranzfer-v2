@@ -475,6 +475,13 @@ The engine process (`apps/desktop/src/engine`) owns file access, transport and t
 - A file gets its name only after that check, by a hard link that can't replace anything, and then the folder is flushed. A disk without hard links gets an empty file under the name first and a rename over it. `saved` is reported only after this, and again after a restart until the server answers.
 - Names in a delivery are hostile. `checkFiles` runs again on arrival, links are never followed, and a name that is taken gets ` (2)`. Names are compared without case and in NFC, since the folder may end up on macOS or Windows. Only a file named in the job's own row is ever continued.
 - A download leaves 100 MB free on the disk. An empty folder where an unfinished file should be is read as the mount point of a disk that is out, and nothing is written there.
+- A folder can send to one connected person or take what one connected person sends. It is not a sync: nothing in it is ever deleted, moved or changed, and removing it leaves the files and the jobs it made.
+- An item in a send folder is sent once it was still: nothing in it, `ctime` and half-written names included, changed for three times the longest pause seen so far, at least 30 seconds and at most 15 minutes. File events only wake the engine early. Hidden, temporary and partly downloaded names are left out.
+- The item's row and its job are stored in one transaction, so a crash leaves it waiting or sent, never both or neither. What was in the folder when it was added waits for a choice. If an item changes on the way, its delivery is cancelled and it waits to be still again. If it changes after it arrived, the person is asked.
+- A landing folder takes only what came after it was chosen, and a delivery lands by itself once. What a person cancels or deletes isn't fetched again.
+- A folder that is missing, or whose disk is mounted somewhere else than when it was picked, is a pause. Its items keep their state, and nothing goes to another folder. A whole disk can't be picked, because nothing would tell it from its empty mount point.
+- When a connection ends, its folders pause until a person resumes them, even if the two connect again. A send asks the server who is connected right before it is stored.
+- A send folder can't be inside a landing folder or another send folder, or around one. What lands would go on to somebody else.
 
 Not proven yet: a reboot, a real sleep and wake, a disk pulled during a write, macOS and Windows file systems, and an interrupted app update. Verify them before claiming them.
 
