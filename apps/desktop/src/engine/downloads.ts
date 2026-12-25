@@ -16,9 +16,12 @@ import { JobStore } from "./job-store";
 import type { DownloadFile, JobRow } from "./job-store";
 import {
   checkSpace,
+  cloneTo,
+  copyInto,
   dropPart,
   findFolder,
   finishLanding,
+  inOwnFolder,
   isEmpty,
   land,
   landmark,
@@ -26,6 +29,7 @@ import {
   onDisk,
   openLanded,
   openPart,
+  openSaved,
   syncLanding,
   writeFully,
 } from "./landing";
@@ -51,8 +55,13 @@ const disk = <A>(path: string | null, run: () => Promise<A>) =>
   });
 
 /** Reads the file back from the disk and compares it with storage's ETag. */
-const verify = async (handle: FileHandle, size: number, etag: string) => {
-  const matches = await matchesObject(sourceOf(handle, size), etag);
+const verify = async (
+  handle: FileHandle,
+  size: number,
+  etag: string,
+  onChecked?: (bytes: number) => void,
+) => {
+  const matches = await matchesObject(sourceOf(handle, size), etag, onChecked);
   // An ETag of another shape proves nothing, and says so.
   if (matches === undefined) {
     return "unknown";
@@ -66,6 +75,11 @@ const make = Effect.gen(function* makeDownloads() {
   const session = yield* Session;
   const store = yield* JobStore;
   const streams = yield* Semaphore.make(FILES);
+  // One copy at a time, so big files don't fight over the disk.
+  const copying = yield* Semaphore.make(1);
+  // Saved files that turned out to be changed or gone. A job that waits looks
+  // again every 30 seconds, and mustn't copy and hash those each time.
+  const differing = new Set<string>();
   // Making folders and picking names happen one at a time in the whole engine.
   const naming = yield* Semaphore.make(1);
 
@@ -257,6 +271,111 @@ const make = Effect.gen(function* makeDownloads() {
     });
   });
 
+  // A pause waits for this: the disk can't be stopped between its two names.
+  const landFile = (file: DownloadFile, temp: string) =>
+    naming
+      .withPermit(
+        disk(file.path, async () => {
+          await land(temp, basename(file.path), (target) => {
+            store.setTarget(file, target);
+          });
+          store.setSaved(file);
+        }),
+      )
+      .pipe(Effect.uninterruptible);
+
+  const closing = (handle: FileHandle | undefined) =>
+    Effect.ignore(
+      Effect.tryPromise({ catch: deviceFailed, try: async () => await handle?.close() }),
+      { log: true },
+    );
+
+  /**
+   * Fills the unfinished file from one that was saved before, and proves it.
+   * Only the copy is hashed: the old file belongs to the person, who may be
+   * changing it right now. False when it can't be used.
+   */
+  const copySaved = Effect.fn("Downloads.copySaved")(function* copySaved(
+    file: DownloadFile,
+    temp: string,
+    path: string,
+  ) {
+    const saved = yield* Effect.acquireRelease(
+      Effect.orElseSucceed(
+        Effect.tryPromise({
+          catch: deviceFailed,
+          try: async () => await openSaved(path, file.size),
+        }),
+        () => undefined,
+      ),
+      closing,
+    );
+    if (saved === undefined) {
+      return false;
+    }
+    live.showAside(file.job, JobState.cases.Copying.make({}));
+    // Not interrupted: a clone that ends late would be in the next run's way.
+    const cloned = yield* Effect.uninterruptible(
+      disk(file.path, async () => await cloneTo(path, temp)),
+    );
+    const part = yield* Effect.acquireRelease(
+      disk(file.path, async () => await openPart(temp, cloned ? file.size : 0)),
+      closing,
+    );
+    if (part === undefined) {
+      return false;
+    }
+    if (!cloned) {
+      const whole = yield* Effect.tryPromise({
+        catch: (error) =>
+          error instanceof Blocked
+            ? error
+            : new Blocked({ file: file.path, problem: "unwritable" }),
+        try: async (signal) =>
+          await onDisk(file.path, async () => {
+            await checkSpace(dirname(temp), file.size, file.path);
+            return await copyInto(saved, part, file.size, signal);
+          }),
+      });
+      if (!whole) {
+        return false;
+      }
+    }
+    return yield* disk(file.path, async () => {
+      await part.sync();
+      const result = await verify(part, file.size, file.listed_etag ?? "", (checked) => {
+        live.showAside(file.job, JobState.cases.Comparing.make({ checked, size: file.size }));
+      });
+      return result === "intact";
+    });
+  }, Effect.scoped);
+
+  /** Saves a file without downloading it, from one this app saved before. False when none will do. */
+  const reuse = Effect.fn("Downloads.reuse")(function* reuse(
+    root: string,
+    file: DownloadFile,
+    saved: readonly string[],
+  ) {
+    const temp = yield* reserve(root, file);
+    for (const path of saved) {
+      const copied = yield* copySaved(file, temp, path).pipe(
+        Effect.ensuring(
+          Effect.sync(() => {
+            live.showAside(file.job, undefined);
+          }),
+        ),
+      );
+      if (copied) {
+        store.setReused(file);
+        live.skipped(file.job, file.size);
+        yield* landFile(file, temp);
+        return true;
+      }
+      differing.add(`${file.id} ${path}`);
+    }
+    return false;
+  }, copying.withPermits(1));
+
   /** Brings one file from wherever its row stands to its final name. */
   const saveFile = (root: string) =>
     Effect.fn("Downloads.file")(
@@ -272,11 +391,7 @@ const make = Effect.gen(function* makeDownloads() {
           Effect.gen(function* fill() {
             const handle = yield* Effect.acquireRelease(
               disk(file.path, async () => await openPart(temp, file.bytes)),
-              (held) =>
-                Effect.ignore(
-                  Effect.tryPromise({ catch: deviceFailed, try: async () => await held?.close() }),
-                  { log: true },
-                ),
+              closing,
             );
             if (handle === undefined) {
               if (file.bytes === 0) {
@@ -306,17 +421,7 @@ const make = Effect.gen(function* makeDownloads() {
             }
           }),
         );
-        // A pause waits for this: the disk can't be stopped between its two names.
-        yield* naming
-          .withPermit(
-            disk(file.path, async () => {
-              await land(temp, basename(file.path), (target) => {
-                store.setTarget(file, target);
-              });
-              store.setSaved(file);
-            }),
-          )
-          .pipe(Effect.uninterruptible);
+        yield* landFile(file, temp);
         yield* moving(file.job);
       },
       streams.withPermits(1),
@@ -345,7 +450,32 @@ const make = Effect.gen(function* makeDownloads() {
     // The server checked these too, but it is this disk they land on.
     const checked: Effect.Effect<void, DeliveryRefused> = checkFiles(files);
     yield* Effect.mapError(checked, () => new Blocked({ file: null, problem: "unsafe" }));
-    store.addDownloads(job.key, files);
+    if (job.version === 1) {
+      store.addDownloads(job.key, files, null);
+      return;
+    }
+    const changes = yield* (
+      session
+        .ask((api) => api.ListInboxChanges({ deliveryId: job.delivery }))
+        // Only words in the window hang on it.
+        .pipe(
+          Effect.catchTags({
+            DeliveryNotFound: () => Effect.succeed(null),
+            Stalled: () => Effect.succeed(null),
+          }),
+        )
+    );
+    store.addDownloads(
+      job.key,
+      inOwnFolder(files, job.title, job.version),
+      changes === null
+        ? null
+        : {
+            added: changes.added.length,
+            changed: changes.changed.length,
+            removed: changes.removed.length,
+          },
+    );
   });
 
   return {
@@ -383,6 +513,19 @@ const make = Effect.gen(function* makeDownloads() {
       }
       const pending = store.downloads(job.key).filter(({ state }) => state === "pending");
       if (pending.length > 0) {
+        // What is on its way already goes on from there.
+        const saved = new Map(
+          pending.flatMap((file) => {
+            const paths =
+              file.etag === null && file.size > 0
+                ? store
+                    .savedLike(job.account, file)
+                    .filter((path) => !differing.has(`${file.id} ${path}`))
+                : [];
+            return paths.length === 0 ? [] : [[file.id, paths] as const];
+          }),
+        );
+        const missing = pending.filter(({ id }) => !saved.has(id));
         const root = yield* disk(null, async () => {
           const found = await findFolder(folder);
           if (pending.some(({ bytes }) => bytes > 0) && (await isEmpty(found))) {
@@ -390,12 +533,25 @@ const make = Effect.gen(function* makeDownloads() {
           }
           await checkSpace(
             found,
-            pending.reduce((total, { bytes, size }) => total + size - bytes, 0),
+            // A copy may need no room at all, and looks for itself.
+            missing.reduce((total, { bytes, size }) => total + size - bytes, 0),
             null,
           );
           return found;
         });
-        yield* eachOf(pending, FILES, saveFile(root));
+        const save = saveFile(root);
+        // Side by side, so hashing never holds up what has to be downloaded.
+        const lanes = [missing, pending.filter(({ id }) => saved.has(id))];
+        yield* eachOf(lanes, lanes.length, (files) =>
+          eachOf(files, FILES, (file) => {
+            const paths = saved.get(file.id);
+            return paths === undefined
+              ? save(file)
+              : Effect.flatMap(reuse(root, file, paths), (kept) =>
+                  kept ? Effect.void : save(file),
+                );
+          }),
+        );
       }
       live.show(job.key, JobState.cases.Finishing.make({}));
       yield* eachOf(

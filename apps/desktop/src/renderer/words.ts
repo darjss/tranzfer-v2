@@ -49,6 +49,33 @@ export const peopleWords = ({ kind, people }: Job) => {
   return kind === "download" ? `from ${names}` : names === "" ? "by link" : `to ${names}`;
 };
 
+/** What didn't have to cross this connection. Undefined when everything did. */
+export const skippedWords = ({ kind, skipped }: Job) => {
+  if (skipped === 0) {
+    return undefined;
+  }
+  return kind === "upload"
+    ? `${bytes(skipped)} was already uploaded, so we didn't send it again.`
+    : `${bytes(skipped)} was already on this computer, so we didn't download it again.`;
+};
+
+/** What a new version changed, and where it goes. Undefined for a first version. */
+export const versionWords = ({ changes, fileCount, version }: Job) => {
+  if (version === 1) {
+    return undefined;
+  }
+  const counts =
+    changes === null
+      ? []
+      : [
+          { count: changes.added, word: "new" },
+          { count: changes.changed, word: "changed" },
+          { count: changes.removed, word: "removed" },
+          { count: fileCount - changes.added - changes.changed, word: "unchanged" },
+        ].flatMap(({ count, word }) => (count > 0 ? [`${count} ${word}`] : []));
+  return `Version ${version}${counts.length === 0 ? "" : `: ${counts.join(", ")}`}. It gets its own folder, and files you already have stay as they are.`;
+};
+
 /** What stopped it and the one thing to do next (docs/RELIABILITY.md). */
 const problemWords: Record<Problem, (file: string) => string> = {
   changed: (file) =>
@@ -106,6 +133,10 @@ const downloadWords = (job: Job) => {
   return JobState.match({
     Cancelling: () => "Cancelling…",
     Checking: () => `Checking that every byte arrived. ${amount} saved.`,
+    Comparing: ({ checked, size }) =>
+      `Checking the copy of a file you already have: ${bytes(checked)} of ${bytes(size)}. ${amount} saved.`,
+    Copying: () =>
+      `You already have one of these files. Copying it on this computer instead of downloading it. ${amount} saved.`,
     Done: () => `Saved in ${folder} · ${files(job.fileCount)} · ${bytes(job.bytes)}`,
     Finishing: () => `Saved in ${folder}. Telling ${job.people.join(", ")} it arrived.`,
     Moving: ({ bytesPerSecond, inFlight }) =>
@@ -127,6 +158,9 @@ export const stateWords = (job: Job) => {
   return JobState.match({
     Cancelling: () => "Cancelling…",
     Checking: () => `Checking that the files haven't changed. ${amount} already uploaded.`,
+    Comparing: ({ checked, size }) =>
+      `This looks already uploaded. Checking every byte to be sure: ${bytes(checked)} of ${bytes(size)}.`,
+    Copying: () => `Already uploaded, so we don't send it again. ${amount} ready.`,
     Done: () => `Sent · ${files(job.fileCount)} · ${bytes(job.bytes)}`,
     Finishing: () => "Every byte is uploaded. Finishing up on our end.",
     Moving: ({ bytesPerSecond, inFlight }) =>
