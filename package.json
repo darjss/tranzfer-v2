@@ -30,7 +30,7 @@
     "effect": "catalog:",
     "eslint-plugin-solid": "0.20.1",
     "oxlint": "1.99.0",
-    "portless": "0.15.7",
+    "portless": "0.19.0",
     "vite": "catalog:",
     "vite-plus": "catalog:"
   },
