@@ -2,7 +2,15 @@ import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 
-import { DeliveryId, partSize, RetentionDays, TransferId, UserId } from "@tranzfer/contracts";
+import {
+  ConnectionId,
+  defaultRetentionDays,
+  DeliveryId,
+  partSize,
+  RetentionDays,
+  TransferId,
+  UserId,
+} from "@tranzfer/contracts";
 import type { Delivery, InboxDelivery, InboxFile } from "@tranzfer/contracts";
 import type { ListedPart } from "@tranzfer/upload-core";
 import * as Context from "effect/Context";
@@ -10,6 +18,7 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
 
+import { FolderKind } from "../shared/folders";
 import { Person, Problem } from "../shared/transfers";
 import { LocalDatabase } from "./local-database";
 
@@ -24,6 +33,8 @@ const JobRow = Schema.Struct({
   key: Schema.Int,
   kind: Schema.Literals(["download", "upload"]),
   link: Schema.NullOr(Schema.String),
+  /** Where the disk of `folder` was mounted, when a landing folder made this job. */
+  mount: Schema.NullOr(Schema.String),
   people: Recipients,
   problem: Schema.NullOr(Problem),
   problem_file: Schema.NullOr(Schema.String),
@@ -64,6 +75,34 @@ const DownloadFile = Schema.Struct({
 });
 export type DownloadFile = typeof DownloadFile.Type;
 
+const FolderRow = Schema.Struct({
+  account: UserId,
+  connection: ConnectionId,
+  key: Schema.Int,
+  kind: FolderKind,
+  mount: Schema.String,
+  path: Schema.String,
+  person: Schema.String,
+  state: Schema.Literals(["active", "disconnected", "paused"]),
+});
+export type FolderRow = typeof FolderRow.Type;
+
+/**
+ * Where one name in a send folder stands. `waiting` is sent once it stops
+ * changing. `offered` waits for a person's choice, and `left` got it. `gone`
+ * was sent and isn't in the folder any more.
+ */
+const FolderItemRow = Schema.Struct({
+  folder: Schema.Int,
+  job: Schema.NullOr(Schema.Int),
+  key: Schema.Int,
+  name: Schema.String,
+  /** The files it was sent as (`stampOf`). Null when it wasn't. */
+  stamp: Schema.NullOr(Schema.String),
+  state: Schema.Literals(["gone", "left", "offered", "sent", "waiting"]),
+});
+export type FolderItemRow = typeof FolderItemRow.Type;
+
 /** A picked file as it was when its fingerprint was taken. */
 export interface NewUploadFile {
   readonly fingerprint: { readonly sha256: string; readonly version: number };
@@ -88,6 +127,7 @@ const Totals = Schema.Struct({
 });
 
 const Key = Schema.Struct({ key: Schema.Int });
+const Count = Schema.Struct({ count: Schema.Int });
 
 const make = (db: DatabaseSync) => {
   const all = <A>(row: Schema.ConstraintDecoder<A>, sql: string) => {
@@ -125,13 +165,14 @@ const make = (db: DatabaseSync) => {
   );
   const insertDownload = all(
     Key,
-    `INSERT INTO job (account, kind, delivery, title, people, sender, folder, state)
-     VALUES (?, 'download', ?, ?, '[]', ?, ?, 'active')
+    `INSERT INTO job (account, kind, delivery, title, people, sender, folder, mount, state)
+     VALUES (?, 'download', ?, ?, '[]', ?, ?, ?, 'active')
      ON CONFLICT DO NOTHING RETURNING key`,
   );
   const forgetDone = run(
     "DELETE FROM job WHERE account = ? AND kind = 'download' AND delivery = ? AND state = 'done'",
   );
+  const insertArrival = run("INSERT OR IGNORE INTO arrival (account, delivery) VALUES (?, ?)");
   const insertDownloadFile = run(
     "INSERT INTO download_file (job, id, path, size) VALUES (?, ?, ?, ?)",
   );
@@ -178,12 +219,85 @@ const make = (db: DatabaseSync) => {
      FROM upload_file WHERE job = ?`,
   );
 
+  const insertSendFolder = all(
+    Key,
+    `INSERT INTO folder (account, kind, path, mount, connection, person, since)
+     VALUES (?, 'send', ?, ?, ?, ?, 0) ON CONFLICT DO NOTHING RETURNING key`,
+  );
+  // Another folder for the same person keeps since, so what came in between still lands.
+  const setLandFolder = run(
+    `INSERT INTO folder (account, kind, path, mount, connection, person, since)
+     VALUES (?, 'land', ?, ?, ?, ?, ?)
+     ON CONFLICT (account, connection) WHERE kind = 'land'
+     DO UPDATE SET path = excluded.path, mount = excluded.mount, state = 'active'`,
+  );
+  const folderAt = all(FolderRow, "SELECT * FROM folder WHERE key = ? AND account = ?");
+  const landingFor = all(
+    FolderRow,
+    `SELECT * FROM folder WHERE account = ? AND kind = 'land' AND state = 'active'
+       AND connection = ? AND since < ?
+       AND NOT EXISTS (
+         SELECT 1 FROM arrival WHERE arrival.account = folder.account AND delivery = ?
+       )`,
+  );
+  const setFolderState = run("UPDATE folder SET state = ? WHERE key = ?");
+  const insertItem = run("INSERT INTO folder_item (folder, name, state) VALUES (?, ?, ?)");
+  // Only while its folder is active: a pause may have come first.
+  const claimItem = all(
+    Key,
+    `UPDATE folder_item SET state = 'sent', stamp = ? WHERE key = ? AND state = 'waiting'
+       AND EXISTS (SELECT 1 FROM folder WHERE folder.key = folder_item.folder AND state = 'active')
+     RETURNING key`,
+  );
+  const setItemJob = run("UPDATE folder_item SET job = ? WHERE key = ?");
+  const setItemState = run("UPDATE folder_item SET state = ? WHERE key = ?");
+  const releaseItem = run(
+    "UPDATE folder_item SET state = ?, stamp = NULL, job = NULL WHERE job = ?",
+  );
+  const removeItem = run("DELETE FROM folder_item WHERE key = ?");
+  const renameItem = run("UPDATE folder_item SET name = ?, state = 'sent' WHERE key = ?");
+  const sentCount = all(
+    Count,
+    `SELECT count(*) AS count FROM folder_item LEFT JOIN job ON job.key = folder_item.job
+     WHERE folder_item.folder = ? AND folder_item.state IN ('gone', 'sent')
+       AND coalesce(job.state, 'done') = 'done'`,
+  );
+
+  const insertUploadJob = (
+    account: UserId,
+    delivery: DeliveryId,
+    title: string,
+    people: readonly Person[],
+    retentionDays: RetentionDays,
+    files: readonly NewUploadFile[],
+  ) => {
+    const [job] = insertJob(account, delivery, title, encodeRecipients(people), retentionDays);
+    if (job === undefined) {
+      throw new Error("SQLite returned no key for a new job");
+    }
+    for (const { fingerprint, id, modifiedAt, path, size, source } of files) {
+      insertUpload(
+        job.key,
+        id,
+        path,
+        source,
+        size,
+        modifiedAt,
+        fingerprint.sha256,
+        fingerprint.version,
+        partSize(size),
+      );
+    }
+    return job.key;
+  };
+
   return {
     /** Undefined when this delivery is already on its way here. A finished one starts anew. */
     addDownload: (account: UserId, { id, senderName, title }: InboxDelivery, folder: string) =>
       atomically(() => {
         forgetDone(account, id);
-        return insertDownload(account, id, title, senderName, folder)[0]?.key;
+        insertArrival(account, id);
+        return insertDownload(account, id, title, senderName, folder, null)[0]?.key;
       }),
     addDownloads: (job: number, files: readonly InboxFile[]) => {
       atomically(() => {
@@ -195,37 +309,34 @@ const make = (db: DatabaseSync) => {
     addPart: ({ id, job }: UploadFile, { etag, partNumber, size }: ListedPart) => {
       addPart(job, id, partNumber, size, etag);
     },
-    addUpload: (
+    /** Stores a send folder. What is in it already waits for a person's choice. */
+    addSendFolder: (
       account: UserId,
-      delivery: DeliveryId,
-      title: string,
-      people: readonly Person[],
-      retentionDays: RetentionDays,
-      files: readonly NewUploadFile[],
-    ) =>
+      { mount, path }: Pick<FolderRow, "mount" | "path">,
+      { id, name }: Person,
+      items: readonly string[],
+    ) => {
       atomically(() => {
-        const [job] = insertJob(account, delivery, title, encodeRecipients(people), retentionDays);
-        if (job === undefined) {
-          throw new Error("SQLite returned no key for a new job");
+        const [folder] = insertSendFolder(account, path, mount, id, name);
+        if (folder !== undefined) {
+          for (const item of items) {
+            insertItem(folder.key, item, "offered");
+          }
         }
-        for (const { fingerprint, id, modifiedAt, path, size, source } of files) {
-          insertUpload(
-            job.key,
-            id,
-            path,
-            source,
-            size,
-            modifiedAt,
-            fingerprint.sha256,
-            fingerprint.version,
-            partSize(size),
-          );
-        }
-        return job.key;
-      }),
+      });
+    },
+    addUpload: (...job: Parameters<typeof insertUploadJob>) =>
+      atomically(() => insertUploadJob(...job)),
     /** Storage serves the whole object, so what was here of another one doesn't count. */
     beginBytes: ({ id, job }: DownloadFile, etag: string) => {
       beginBytes(etag, job, id);
+    },
+    /** Ends an unfinished job. If a send folder made it, `item` is what its item becomes. */
+    cancel: (key: number, item: "offered" | "waiting") => {
+      atomically(() => {
+        releaseItem(item, key);
+        setState("cancelling", null, null, key);
+      });
     },
     /** Records what CreateDelivery answered. Its transfers keep the ids we chose. */
     created: (job: JobRow, delivery: Delivery) => {
@@ -237,8 +348,31 @@ const make = (db: DatabaseSync) => {
       });
     },
     downloads: all(DownloadFile, "SELECT * FROM download_file WHERE job = ? ORDER BY path"),
+    /** Every account's, because they share this computer's disks. */
+    everyFolder: all(FolderRow, "SELECT * FROM folder"),
+    folder: (key: number, account: UserId): FolderRow | undefined => folderAt(key, account)[0],
+    folders: all(FolderRow, "SELECT * FROM folder WHERE account = ? ORDER BY key"),
+    items: all(FolderItemRow, "SELECT * FROM folder_item WHERE folder = ? ORDER BY name"),
     job: (key: number, account: UserId): JobRow | undefined => jobAt(key, account)[0],
     jobs: (account: UserId) => jobsOf(account),
+    /** Stores a download nobody asked for. Undefined when this delivery ever was one here. */
+    land: ({ account, mount, path }: FolderRow, { id, senderName, title }: InboxDelivery) =>
+      atomically(() => {
+        insertArrival(account, id);
+        return insertDownload(account, id, title, senderName, path, mount)[0]?.key;
+      }),
+    /** The folder a new delivery lands in by itself, if there is one. */
+    landing: (account: UserId, delivery: InboxDelivery): FolderRow | undefined =>
+      landingFor(account, delivery.connectionId, delivery.createdAt.getTime(), delivery.id)[0],
+    noticeItem: (folder: number, name: string) => {
+      insertItem(folder, name, "waiting");
+    },
+    /** Items that aren't sent, those that need a choice first. */
+    openItems: all(
+      FolderItemRow,
+      `SELECT * FROM folder_item WHERE folder = ? AND state IN ('offered', 'waiting')
+       ORDER BY state, name`,
+    ),
     parts: all(
       Part,
       `SELECT number AS partNumber, size, etag FROM upload_part
@@ -246,6 +380,16 @@ const make = (db: DatabaseSync) => {
     ),
     remove: (key: number) => {
       remove(key);
+    },
+    /** Its files stay where they are, and its jobs carry on. */
+    removeFolder: run("DELETE FROM folder WHERE key = ?"),
+    removeItem,
+    /** The item that was sent has this one's name now. */
+    renameItem: (sent: FolderItemRow, renamed: FolderItemRow) => {
+      atomically(() => {
+        removeItem(renamed.key);
+        renameItem(renamed.name, sent.key);
+      });
     },
     /** Storage's own list replaces ours. */
     replaceParts: ({ id, job }: UploadFile, parts: readonly ListedPart[]) => {
@@ -270,6 +414,30 @@ const make = (db: DatabaseSync) => {
     restartGone: run(
       "UPDATE upload_file SET state = 'uploading', upload_id = NULL WHERE job = ? AND state = 'gone' AND upload_id IS NOT NULL",
     ),
+    /** Marks an item sent and stores its job, both or neither. Undefined when it may not go now. */
+    sendItem: (
+      { account, connection, person }: FolderRow,
+      item: FolderItemRow,
+      stamp: string,
+      title: string,
+      files: readonly NewUploadFile[],
+    ) =>
+      atomically(() => {
+        if (claimItem(stamp, item.key).length === 0) {
+          return;
+        }
+        const job = insertUploadJob(
+          account,
+          DeliveryId.make(randomUUID()),
+          title,
+          [{ id: connection, name: person }],
+          defaultRetentionDays,
+          files,
+        );
+        setItemJob(job, item.key);
+        return job;
+      }),
+    sentCount: (folder: number) => sentCount(folder)[0]?.count ?? 0,
     setBytes: ({ id, job }: DownloadFile, bytes: number) => {
       setBytes(bytes, job, id);
     },
@@ -281,6 +449,21 @@ const make = (db: DatabaseSync) => {
           dropParts(job, id);
         }
       });
+    },
+    setFolderState: (key: number, state: FolderRow["state"]) => {
+      setFolderState(state, key);
+    },
+    setItemState: (key: number, state: FolderItemRow["state"]) => {
+      setItemState(state, key);
+    },
+    /** The one folder this person's deliveries land in. Only what comes after `since` does. */
+    setLandFolder: (
+      account: UserId,
+      { mount, path }: Pick<FolderRow, "mount" | "path">,
+      { id, name }: Person,
+      since: number,
+    ) => {
+      setLandFolder(account, path, mount, id, name, since);
     },
     setReported: ({ id, job }: DownloadFile) => {
       setReported(job, id);

@@ -134,10 +134,24 @@ const syncFolder = async (folder: string) => {
   }
 };
 
-/** The picked folder's real path. It is never created here: a missing one is a disk that is out. */
-export const findFolder = async (folder: string) => {
+/** Where the disk that holds this folder is mounted. */
+export const mountOf = async (folder: string) => {
+  const { dev } = await stat(folder);
+  let at = folder;
+  while (dirname(at) !== at && (await stat(dirname(at))).dev === dev) {
+    at = dirname(at);
+  }
+  return at;
+};
+
+/**
+ * The picked folder's real path. It is never created here: a missing one is a
+ * disk that is out. So is one on another `mount` than when it was picked: a disk
+ * can leave an empty folder of the same name behind.
+ */
+export const findFolder = async (folder: string, mount: string | null) => {
   const real = await realpath(folder);
-  if (!(await stat(real)).isDirectory()) {
+  if (!(await stat(real)).isDirectory() || (mount !== null && (await mountOf(real)) !== mount)) {
     throw new Blocked({ file: null, problem: "folderGone" });
   }
   return real;

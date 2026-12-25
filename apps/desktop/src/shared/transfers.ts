@@ -94,16 +94,6 @@ export const Arrival = Schema.Struct({
 });
 export type Arrival = typeof Arrival.Type;
 
-/** What the engine reports, at most twice a second. */
-export const EngineStatus = Schema.Struct({
-  /** Null until this session's first answer. */
-  inbox: Schema.NullOr(Schema.Array(Arrival)),
-  jobs: Schema.Array(Job),
-  /** False until main hands over a session, and again once the server refused it. */
-  signedIn: Schema.Boolean,
-});
-export type EngineStatus = typeof EngineStatus.Type;
-
 export const JobAction = Schema.Literals(["cancel", "pause", "resume", "retry"]);
 export type JobAction = typeof JobAction.Type;
 

@@ -15,7 +15,9 @@ import type { RpcClientError } from "effect/rpc/RpcClientError";
 import { DROPPED } from "../shared/channels";
 import { Account } from "../shared/snapshot";
 import { Draft } from "../shared/transfers";
-import type { EngineStatus, JobAction } from "../shared/transfers";
+import type { EngineStatus } from "../shared/engine-rpc";
+import type { FolderAction, FolderChoice, FolderKind } from "../shared/folders";
+import type { JobAction } from "../shared/transfers";
 import { AccountHolder } from "./account";
 import { Engine } from "./engine";
 import { View } from "./view";
@@ -40,9 +42,18 @@ export class Transfers extends Context.Service<
   Transfers,
   {
     readonly act: (key: number, action: JobAction) => Effect.Effect<void>;
+    readonly actOnFolder: (key: number, action: FolderAction) => Effect.Effect<void>;
+    /** Asks for a folder to send from, or to save this person's deliveries in. */
+    readonly addFolder: (kind: FolderKind, connection: ConnectionId) => Effect.Effect<void>;
     /** Whether somebody is looking at the window. */
     readonly attend: (active: boolean) => Effect.Effect<void>;
     readonly choose: (what: "files" | "folders") => Effect.Effect<void>;
+    /** Sends or leaves something a send folder offers; all of it when `item` is null. */
+    readonly chooseItem: (
+      folder: number,
+      item: number | null,
+      choice: FolderChoice,
+    ) => Effect.Effect<void>;
     readonly copyLink: (key: number) => Effect.Effect<void>;
     /** Asks for a folder and saves the delivery into it. */
     readonly download: (delivery: DeliveryId) => Effect.Effect<void>;
@@ -66,8 +77,9 @@ export class Transfers extends Context.Service<
       const reading = yield* FiberHandle.make();
       const picked = yield* Ref.make<readonly string[]>([]);
 
-      const report = Effect.fnUntraced(function* report({ inbox, jobs, signedIn }: EngineStatus) {
-        const { account: now, inbox: known } = yield* view.get;
+      const report = Effect.fnUntraced(function* report(status: EngineStatus) {
+        const { folders, inbox, jobs, people, signedIn } = status;
+        const { account: now, inbox: known, people: met } = yield* view.get;
         if (!signedIn && Account.guards.SignedIn(now)) {
           // A new engine without the session, or the server ended it. Either
           // way the account check hands it over or signs this app out.
@@ -75,7 +87,12 @@ export class Transfers extends Context.Service<
           return;
         }
         // A restarted engine hasn't asked yet; what this app knew still holds.
-        yield* view.update({ inbox: inbox ?? (signedIn ? known : null), jobs });
+        yield* view.update({
+          folders,
+          inbox: inbox ?? (signedIn ? known : null),
+          jobs,
+          people: people ?? (signedIn ? met : null),
+        });
       });
       yield* engine
         .call((client) => Stream.runForEach(client.Watch(), report))
@@ -136,6 +153,25 @@ export class Transfers extends Context.Service<
 
       return Transfers.of({
         act: (key, action) => tell((client) => client.Act({ action, key })),
+        actOnFolder: (key, action) => tell((client) => client.ActOnFolder({ action, key })),
+        addFolder: (kind, connection) =>
+          Effect.gen(function* addFolder() {
+            yield* view.update({ folderRefusal: null });
+            const [path] = yield* ask({
+              buttonLabel: "Use this folder",
+              properties: ["openDirectory", "createDirectory"],
+              title: kind === "send" ? "Choose a folder to send from" : "Choose where files land",
+            });
+            if (path !== undefined) {
+              yield* tell((client) =>
+                Effect.catchTag(
+                  client.AddFolder({ connection, kind, path }),
+                  "CannotUseFolder",
+                  (no) => view.update({ folderRefusal: no.reason }),
+                ),
+              );
+            }
+          }),
         attend: (active) => tell((client) => client.Attend({ active })),
         choose: (what) =>
           Effect.flatMap(
@@ -145,6 +181,8 @@ export class Transfers extends Context.Service<
             }),
             pick,
           ),
+        chooseItem: (folder, item, choice) =>
+          tell((client) => client.ChooseItem({ choice, folder, item })),
         copyLink: (key) =>
           engine
             .call((client) => client.GetLink({ key }))

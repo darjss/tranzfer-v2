@@ -77,6 +77,42 @@ const migrations = [
      state TEXT NOT NULL DEFAULT 'pending' CHECK (state IN ('pending', 'saved', 'reported')),
      PRIMARY KEY (job, id)
    ) STRICT, WITHOUT ROWID`,
+  // A folder is a rule for one connection: what is put in it is sent, or what
+  // they send lands in it. mount is where its disk was, so a disk that is out
+  // is never read as an empty folder. since is the newest delivery the inbox had
+  // when the rule was made, by the server's clock. An item is one name in a send
+  // folder, and stamp the files it was sent as. arrival has every delivery that
+  // was ever a download here, so none lands by itself a second time.
+  `ALTER TABLE job ADD COLUMN mount TEXT;
+   CREATE TABLE folder (
+     key INTEGER PRIMARY KEY AUTOINCREMENT,
+     account TEXT NOT NULL,
+     kind TEXT NOT NULL CHECK (kind IN ('land', 'send')),
+     path TEXT NOT NULL,
+     mount TEXT NOT NULL,
+     connection TEXT NOT NULL,
+     person TEXT NOT NULL,
+     since INTEGER NOT NULL,
+     state TEXT NOT NULL DEFAULT 'active' CHECK (state IN ('active', 'disconnected', 'paused'))
+   ) STRICT;
+   CREATE UNIQUE INDEX folder_land ON folder (account, connection) WHERE kind = 'land';
+   CREATE UNIQUE INDEX folder_send ON folder (account, connection, path) WHERE kind = 'send';
+   CREATE TABLE folder_item (
+     key INTEGER PRIMARY KEY AUTOINCREMENT,
+     folder INTEGER NOT NULL REFERENCES folder ON DELETE CASCADE,
+     name TEXT NOT NULL,
+     state TEXT NOT NULL CHECK (state IN ('gone', 'left', 'offered', 'sent', 'waiting')),
+     stamp TEXT,
+     job INTEGER REFERENCES job ON DELETE SET NULL,
+     UNIQUE (folder, name)
+   ) STRICT;
+   CREATE INDEX folder_item_job ON folder_item (job);
+   CREATE TABLE arrival (
+     account TEXT NOT NULL,
+     delivery TEXT NOT NULL,
+     PRIMARY KEY (account, delivery)
+   ) STRICT, WITHOUT ROWID;
+   INSERT INTO arrival SELECT account, delivery FROM job WHERE kind = 'download'`,
 ];
 
 const decodePrincipal = Schema.decodeUnknownEffect(Principal);

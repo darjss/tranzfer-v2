@@ -1,5 +1,6 @@
 import * as Schema from "effect/Schema";
 
+import { ConnectionId } from "./connection";
 import { DeliveryId, TransferId } from "./delivery";
 
 /** The most deliveries one inbox read returns, newest first. */
@@ -10,6 +11,8 @@ export const maxInbox = 100;
  * nothing in it can be listed or signed yet. Ended deliveries aren't returned.
  */
 export const InboxDelivery = Schema.Struct({
+  /** The connection it came through, as `Connection.id`. */
+  connectionId: ConnectionId,
   createdAt: Schema.DateFromString,
   /** Null while `open`. */
   expiresAt: Schema.NullOr(Schema.DateFromString),

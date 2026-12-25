@@ -155,6 +155,7 @@ export class Inbox extends Context.Service<
           const now = yield* Clock.currentTimeMillis;
           const rows = yield* db
             .select({
+              connectionId: connection.id,
               createdAt: delivery.createdAt,
               expiresAt: delivery.expiresAt,
               fileCount: deliveryRecipient.fileCount,

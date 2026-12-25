@@ -44,8 +44,11 @@ const Intents = Layer.effectDiscard(
 
     const answer = Intent.match({
       Act: ({ action, key }) => transfers.act(key, action),
+      ActOnFolder: ({ action, key }) => transfers.actOnFolder(key, action),
+      AddFolder: ({ connection, kind }) => transfers.addFolder(kind, connection),
       CancelSignIn: () => account.cancelSignIn,
       Choose: ({ what }) => transfers.choose(what),
+      ChooseItem: ({ choice, folder, item }) => transfers.chooseItem(folder, item, choice),
       CopyLink: ({ key }) => transfers.copyLink(key),
       Download: ({ delivery }) => transfers.download(delivery),
       DropDraft: () => transfers.dropDraft,
@@ -83,8 +86,11 @@ const Main = Intents.pipe(
       account: Account.cases.Checking.make({}),
       draft: null,
       engine: "starting",
+      folderRefusal: null,
+      folders: [],
       inbox: null,
       jobs: [],
+      people: null,
       server: production ? null : host,
       startAtLogin: null,
       tray: true,

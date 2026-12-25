@@ -1,5 +1,7 @@
 import { Notification, powerSaveBlocker } from "electron";
 
+import { FolderState } from "../shared/folders";
+import type { Folder } from "../shared/folders";
 import { JobState } from "../shared/transfers";
 import type { Arrival, Job } from "../shared/transfers";
 
@@ -44,20 +46,29 @@ export const announceArrivals = (
     return;
   }
   const known = new Set(before.flatMap(({ id, ready }) => (ready ? [id] : [])));
-  for (const { filesSaved, id, ready, sender, title } of now) {
-    if (ready && filesSaved === 0 && !known.has(id)) {
+  for (const { filesSaved, id, ready, sender, taken, title } of now) {
+    // One that is saved by itself is announced as a job.
+    if (ready && !taken && filesSaved === 0 && !known.has(id)) {
       notify(title, `From ${sender}. It's ready to download.`, open);
     }
   }
 };
 
-/** Tells the person about jobs that finished or stopped since the last look. */
-export const announce = (before: readonly Job[], now: readonly Job[], open: () => void) => {
+/**
+ * Tells the person about jobs that finished or stopped since the last look. Until
+ * this account's inbox was read once, a job seen for the first time is old news.
+ * After that it is one a folder started, over before anybody looked.
+ */
+export const announce = (
+  before: readonly Job[],
+  now: readonly Job[],
+  settled: boolean,
+  open: () => void,
+) => {
   const last = new Map(before.map((job) => [job.key, job.state]));
   for (const { folder, key, state, title } of now) {
     const was = last.get(key);
-    // A job this app start hasn't shown yet is old news.
-    if (was === undefined || JobState.isAnyOf([state._tag])(was)) {
+    if (was === undefined ? !settled : JobState.isAnyOf([state._tag])(was)) {
       continue;
     }
     const body = JobState.guards.Done(state)
@@ -69,6 +80,25 @@ export const announce = (before: readonly Job[], now: readonly Job[], open: () =
         : undefined;
     if (body !== undefined) {
       notify(title, body, open);
+    }
+  }
+};
+
+/** Tells the person about folders that paused because a connection ended. */
+export const announceFolders = (
+  before: readonly Folder[],
+  now: readonly Folder[],
+  open: () => void,
+) => {
+  const last = new Map(before.map((folder) => [folder.key, folder.state]));
+  for (const { key, name, person, state } of now) {
+    const was = last.get(key);
+    if (
+      FolderState.guards.Disconnected(state) &&
+      was !== undefined &&
+      !FolderState.guards.Disconnected(was)
+    ) {
+      notify(`${name} is paused`, `You and ${person} are no longer connected.`, open);
     }
   }
 };

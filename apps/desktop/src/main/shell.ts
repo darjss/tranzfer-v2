@@ -11,9 +11,10 @@ import * as Schedule from "effect/Schedule";
 import * as Stream from "effect/Stream";
 
 import { SNAPSHOT } from "../shared/channels";
+import type { Folder } from "../shared/folders";
 import type { Arrival, Job } from "../shared/transfers";
 import { AccountHolder } from "./account";
-import { announce, announceArrivals, keepAwake, trayWords } from "./presence";
+import { announce, announceArrivals, announceFolders, keepAwake, trayWords } from "./presence";
 import { startedHidden, startsAtLogin } from "./start-at-login";
 import { Transfers } from "./transfers";
 import { View } from "./view";
@@ -63,6 +64,7 @@ export class Shell extends Context.Service<
       let quitting = false;
       let tray: Tray | undefined;
       let window: BrowserWindow | undefined;
+      let folders: readonly Folder[] = [];
       let inbox: readonly Arrival[] | null = null;
       let jobs: readonly Job[] = [];
       let words = trayWords(jobs);
@@ -167,12 +169,17 @@ export class Shell extends Context.Service<
       powerMonitor.on("resume", () => run(account.recheck));
 
       yield* Stream.runForEach(view.changes, (snapshot) => {
+        const settled = inbox !== null;
+        if (snapshot.folders !== folders) {
+          announceFolders(folders, snapshot.folders, () => run(open));
+          ({ folders } = snapshot);
+        }
         if (snapshot.inbox !== inbox) {
           announceArrivals(inbox, snapshot.inbox, () => run(open));
           ({ inbox } = snapshot);
         }
         if (snapshot.jobs !== jobs) {
-          announce(jobs, snapshot.jobs, () => run(open));
+          announce(jobs, snapshot.jobs, settled, () => run(open));
           keepAwake(snapshot.jobs);
           jobs = snapshot.jobs;
           // Rebuilding an open menu closes it, so only when the words change.

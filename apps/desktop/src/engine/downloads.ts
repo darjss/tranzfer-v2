@@ -204,14 +204,15 @@ const make = Effect.gen(function* makeDownloads() {
 
   /** The unfinished file beside its future name. The row has its random name before it exists. */
   const reserve = Effect.fn("Downloads.reserve")(function* reserve(
-    root: string,
+    find: () => Promise<string>,
     file: DownloadFile,
   ) {
     if (file.temp !== null) {
       return file.temp;
     }
     const folder = yield* naming.withPermit(
-      disk(file.path, async () => await enterFolders(root, file.path)),
+      // Looked up for each file: the disk may have gone since the last one.
+      disk(file.path, async () => await enterFolders(await find(), file.path)),
     );
     return store.reserve(file, folder);
   });
@@ -253,7 +254,7 @@ const make = Effect.gen(function* makeDownloads() {
   });
 
   /** Brings one file from wherever its row stands to its final name. */
-  const saveFile = (root: string) =>
+  const saveFile = (find: () => Promise<string>) =>
     Effect.fn("Downloads.file")(
       function* saveFile(stale: DownloadFile) {
         const file = current(stale);
@@ -261,7 +262,7 @@ const make = Effect.gen(function* makeDownloads() {
           store.setSaved(file);
           return;
         }
-        const temp = yield* reserve(root, file);
+        const temp = yield* reserve(find, file);
         const folder = dirname(temp);
         yield* Effect.scoped(
           Effect.gen(function* fill() {
@@ -363,7 +364,7 @@ const make = Effect.gen(function* makeDownloads() {
 
     /** Brings a job from wherever its rows stand to a saved and reported delivery. */
     run: Effect.fn("Downloads.run")(function* run(job: JobRow) {
-      const { folder } = job;
+      const { folder, mount } = job;
       if (folder === null) {
         return yield* new Blocked({ file: null, problem: "unknown" });
       }
@@ -372,8 +373,9 @@ const make = Effect.gen(function* makeDownloads() {
       }
       const pending = store.downloads(job.key).filter(({ state }) => state === "pending");
       if (pending.length > 0) {
-        const root = yield* disk(null, async () => {
-          const found = await findFolder(folder);
+        const find = async () => await findFolder(folder, mount);
+        yield* disk(null, async () => {
+          const found = await find();
           if (pending.some(({ bytes }) => bytes > 0) && (await isEmpty(found))) {
             throw new Blocked({ file: null, problem: "folderGone" });
           }
@@ -382,9 +384,8 @@ const make = Effect.gen(function* makeDownloads() {
             pending.reduce((total, { bytes, size }) => total + size - bytes, 0),
             null,
           );
-          return found;
         });
-        yield* eachOf(pending, FILES, saveFile(root));
+        yield* eachOf(pending, FILES, saveFile(find));
       }
       live.show(job.key, JobState.cases.Finishing.make({}));
       yield* eachOf(
@@ -409,7 +410,7 @@ const make = Effect.gen(function* makeDownloads() {
         const target = store.downloads(job.key).find(({ state }) => state !== "pending")?.target;
         return job.folder === null || target === undefined || target === null
           ? null
-          : landmark(await findFolder(job.folder), target);
+          : landmark(await findFolder(job.folder, job.mount), target);
       }).pipe(Effect.orElseSucceed(() => null)),
   };
 });
