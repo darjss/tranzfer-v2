@@ -2,7 +2,7 @@
 
 Read this before you search `node_modules` or the web for how a library works. Each section says where the library's docs and types are installed, then lists mistakes agents made more than once. Installed code beats this file, the skills and the reference checkouts. When one of them is wrong, fix it in the PR that finds out.
 
-Checked on 2026-10-12 against effect 4.0.1, solid-js and @solidjs/web 2.0.0-rc.13, alchemy 2.0.0-beta.81, drizzle-orm and drizzle-kit 1.0.0-rc.5-ab785fc, Panda 2.1.1, vite-plus 1.0.0 and better-auth 1.7.7. Manifests hold the current versions.
+Checked on 2026-12-25 against effect 4.2.2, solid-js and @solidjs/web 2.0.6, alchemy 2.0.0-beta.88, drizzle-orm and drizzle-kit 1.0.0-rc.5, Panda 2.8.0, vite-plus 1.12.0 and better-auth 1.7.32. Manifests hold the current versions.
 
 ## Finding installed source
 
@@ -108,7 +108,7 @@ State lives in a Cloudflare Secrets Store. A token without Secrets Store access 
 
 ## drizzle and D1
 
-`drizzle-orm` and `drizzle-kit` are pinned to `1.0.0-rc.5-ab785fc` in the pnpm catalog because Alchemy peers on that exact version. A different version puts a second Alchemy in the lockfile. Source is in `packages/db/node_modules`; docs are at https://orm.drizzle.team/llms.txt.
+`drizzle-orm` and `drizzle-kit` are pinned to `1.0.0-rc.5` in the pnpm catalog because Alchemy peers on that exact version. A different version puts a second Alchemy in the lockfile. Source is in `packages/db/node_modules`; docs are at https://orm.drizzle.team/llms.txt.
 
 - Generate migrations with `cd packages/db && vp run generate --name <slug>`. `vp run generate -- --name x` fails with "Unrecognized options" because Vite+ forwards the literal `--`.
 - Migration folders are timestamped and each `snapshot.json` names its parents in `prevIds`. Two branches that migrate in parallel fork the chain. `vp exec drizzle-kit check` reports the fork. Delete your folder with `git rm -r` and generate again after rebasing; never edit `snapshot.json`.
