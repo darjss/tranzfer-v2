@@ -38,6 +38,7 @@ import { SendDoneList } from "./SendDone";
 import { TopBar } from "./TopBar";
 import { createDeliveries } from "./deliveries";
 import { DeliverySheet } from "./DeliverySheet";
+import type { LinkRevival } from "./ReviveLink";
 
 // jsdom never implemented dialog's open/close; the sheet calls both.
 HTMLDialogElement.prototype.showModal = function showModal(this: HTMLDialogElement) {
@@ -55,6 +56,7 @@ const delivery = (
   sizes: readonly number[],
   download: Delivery["download"] = null,
 ): Delivery => ({
+  asks: [],
   createdAt: new Date("2026-09-29T08:00:00Z"),
   download,
   expiresAt: status === "ready" ? new Date("2026-10-02T08:00:00Z") : null,
@@ -124,6 +126,7 @@ const makeWorld = (
       Api.toLayer(
         Api.of({
           AcceptConnection: () => Effect.die("unused"),
+          AskForLink: () => Effect.die("unused"),
           BlockConnection: () => Effect.die("unused"),
           CancelDelivery: () => Effect.die("unused"),
           // Like the real list, a cleared delivery stops coming back.
@@ -139,6 +142,7 @@ const makeWorld = (
           CreateDelivery: () => Effect.die("unused"),
           CreateFileRequest: () => Effect.die("unused"),
           CreateRequestUpload: () => Effect.die("unused"),
+          DismissAsks: () => Effect.die("unused"),
           FinalizeRequestTransfer: () => Effect.die("unused"),
           FinalizeTransfer: () => Effect.die("unused"),
           GetBilling: () => Effect.sync(() => billing),
@@ -159,6 +163,7 @@ const makeWorld = (
           ListFileRequests: () => Effect.succeed([]),
           ListInbox: () => Effect.succeed([]),
           ListInboxFiles: () => Effect.die("unused"),
+          ListSentFiles: () => Effect.die("unused"),
           OpenBillingPortal: () => Effect.die("unused"),
           OpenFileRequest: () => Effect.die("unused"),
           OpenLink: () => Effect.die("unused"),
@@ -296,6 +301,12 @@ const noop = () => {};
 // The fake cancel never fails.
 const nothingToReport = async () =>
   await Promise.resolve(Option.getOrUndefined(Option.none<string>()));
+const revival: LinkRevival = {
+  connected: [],
+  dismissAsks: nothingToReport,
+  maxRetentionDays: 14,
+  send: nothingToReport,
+};
 // As the dashboard does with /deliveries?code=, once it has settled.
 const Landing = (props: { redeem: (code: string) => Promise<string | undefined> }) => {
   onSettled(() => {
@@ -468,6 +479,7 @@ describe("dashboard reactivity", () => {
               close={noop}
               delivery={waiting}
               online
+              revival={revival}
               setPassword={nothingToReport}
             />
           </RuntimeContext>
@@ -507,6 +519,7 @@ describe("dashboard reactivity", () => {
               close={noop}
               delivery={waiting}
               online
+              revival={revival}
               setPassword={nothingToReport}
             />
           </RuntimeContext>
@@ -1149,6 +1162,7 @@ describe("dashboard reactivity", () => {
               close={noop}
               delivery={row()}
               online
+              revival={revival}
               setPassword={state.setPassword}
             />
           )}

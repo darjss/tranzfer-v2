@@ -159,11 +159,12 @@ export const createDeliveries = (runtime: ManagedRuntime.ManagedRuntime<AppServi
     chosen: readonly ChosenFile[],
     days: RetentionDays,
     recipients: readonly ConnectionId[],
+    revives?: Pick<Delivery, "id" | "title">,
   ) {
     setSending(true);
     const began = Date.now();
     const exit = await runtime.runPromiseExit(
-      Uploads.use((uploads) => uploads.send(chosen, days, recipients)),
+      Uploads.use((uploads) => uploads.send(chosen, days, recipients, revives)),
     );
     yield;
     const failure = Exit.isFailure(exit) ? appError(exit.cause).message : undefined;
@@ -171,6 +172,10 @@ export const createDeliveries = (runtime: ManagedRuntime.ManagedRuntime<AppServi
       const created = exit.value;
       sent.set(created.id, began);
       setDeliveries((list) => {
+        const old = list.findIndex((delivery) => delivery.id === revives?.id);
+        if (old !== -1) {
+          list.splice(old, 1);
+        }
         list.unshift(created);
       });
       void refresh(deliveries);
@@ -272,6 +277,24 @@ export const createDeliveries = (runtime: ManagedRuntime.ManagedRuntime<AppServi
             : `Cleared ${deliveryIds.length} deliveries`,
       });
     }
+    return failure;
+  });
+
+  /** Takes the requests off an expired delivery at once; resolves to a problem to show, if any. */
+  const dismissAsks = action(async function* dismissAsks(deliveryId: DeliveryId) {
+    setDeliveries((list) => {
+      // Object.assign because the contract types are readonly.
+      const row = list.find((delivery) => delivery.id === deliveryId);
+      if (row !== undefined) {
+        Object.assign(row, { asks: [] });
+      }
+    });
+    const exit = await runtime.runPromiseExit(
+      ApiClient.use((api) => api.DismissAsks({ deliveryId })),
+    );
+    yield;
+    const failure = Exit.isFailure(exit) ? appError(exit.cause).message : undefined;
+    void refresh(deliveries);
     return failure;
   });
 
@@ -400,6 +423,7 @@ export const createDeliveries = (runtime: ManagedRuntime.ManagedRuntime<AppServi
     clear,
     deliveries,
     dismiss,
+    dismissAsks,
     email,
     emailed,
     emailing,

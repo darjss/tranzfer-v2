@@ -134,6 +134,7 @@ const makeWorld = (options: { locked?: boolean } = {}) => {
       Api.toLayer(
         Api.of({
           AcceptConnection: () => Effect.die("unused"),
+          AskForLink: () => Effect.die("unused"),
           BlockConnection: () => Effect.die("unused"),
           CancelDelivery: () => Effect.die("unused"),
           ClearDeliveries: () => Effect.die("unused"),
@@ -141,6 +142,7 @@ const makeWorld = (options: { locked?: boolean } = {}) => {
           CreateDelivery: () => Effect.die("unused"),
           CreateFileRequest: () => Effect.die("unused"),
           CreateRequestUpload: () => Effect.die("unused"),
+          DismissAsks: () => Effect.die("unused"),
           FinalizeRequestTransfer: () => Effect.die("unused"),
           FinalizeTransfer: () => Effect.die("unused"),
           GetBilling: () => Effect.die("unused"),
@@ -154,6 +156,7 @@ const makeWorld = (options: { locked?: boolean } = {}) => {
           ListFileRequests: () => Effect.succeed([]),
           ListInbox: () => Effect.succeed([]),
           ListInboxFiles: () => Effect.succeed(inboxFiles),
+          ListSentFiles: () => Effect.die("unused"),
           OpenBillingPortal: () => Effect.die("unused"),
           OpenFileRequest: () => Effect.die("unused"),
           OpenLink: ({ unlock }) =>

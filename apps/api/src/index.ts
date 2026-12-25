@@ -16,6 +16,7 @@ import * as RpcSerialization from "effect/rpc/RpcSerialization";
 import * as RpcServer from "effect/rpc/RpcServer";
 
 import { Analytics } from "./analytics";
+import { Asks } from "./asks";
 import { Attempts } from "./attempts";
 import { Billing, InvalidWebhook } from "./billing";
 import { Connections } from "./connections";
@@ -162,9 +163,11 @@ export default ApiWorker.make(
     // rebuilt per request (and per cron run) with a fresh memo map.
     const database = Layer.unwrap(Effect.map(handle, Database.fromD1));
     const domain = Layer.mergeAll(
-      SharedLinks.layer,
       billing,
-      Connections.layer.pipe(Layer.provideMerge(Emails.layer({ appUrl: origin, background }))),
+      Layer.mergeAll(
+        Asks.layer.pipe(Layer.provideMerge(SharedLinks.layer)),
+        Connections.layer,
+      ).pipe(Layer.provideMerge(Emails.layer({ appUrl: origin, background }))),
       FileRequests.layer.pipe(Layer.provideMerge(Transfers.layer)),
       Inbox.layer,
       Interest.layer({ appUrl: origin }),

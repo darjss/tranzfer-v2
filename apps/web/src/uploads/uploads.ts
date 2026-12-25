@@ -451,11 +451,19 @@ const make = Effect.gen(function* makeUploads() {
     files: readonly ChosenFile[],
     retentionDays: RetentionDays,
     recipients: readonly ConnectionId[],
+    // The expired delivery whose link these files bring back.
+    revives?: Pick<Delivery, "id" | "title">,
   ) {
     return yield* place(
       files,
       (draft) =>
-        api.CreateDelivery({ ...draft, recipients, retentionDays, title: deliveryTitle(files) }),
+        api.CreateDelivery({
+          ...draft,
+          recipients,
+          retentionDays,
+          revives: revives?.id,
+          title: revives?.title ?? deliveryTitle(files),
+        }),
       { "delivery.retention_days": retentionDays },
     );
   });

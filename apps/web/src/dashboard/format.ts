@@ -118,6 +118,14 @@ export const emailSummary = (rows: readonly Emailed[]) => {
   return `${base}, ${bounces === 1 ? "one address" : `${bounces} addresses`} bounced`;
 };
 
+/** Who asked for an expired delivery again, newest first. A name is whatever they typed. */
+export const askWords = ({ asks }: Pick<Delivery, "asks">) => {
+  const who = asks[0]?.name || "Someone";
+  return asks.length > 1
+    ? `${who} and ${asks.length - 1} more asked for it again`
+    : `${who} asked for it again`;
+};
+
 const untilFormat = new Intl.DateTimeFormat("en-GB", {
   day: "numeric",
   month: "long",
@@ -272,7 +280,7 @@ export const kindOf = (status: Delivery["status"], roll: Rollup, online: boolean
     Match.orElse(() => "finishing"),
   );
 
-export type Group = "moving" | "interrupted" | "ready" | "ended";
+export type Group = "asked" | "moving" | "interrupted" | "ready" | "ended";
 
 export const groupOf = (kind: Kind) =>
   Match.value(kind).pipe(

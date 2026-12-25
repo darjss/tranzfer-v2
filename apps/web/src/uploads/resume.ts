@@ -37,17 +37,14 @@ const MAX_RECOVERED = 50;
 // whose delivery no longer lists is only clutter.
 const RECORD_WINDOW_MS = 7 * 24 * 60 * 60 * 1000;
 
-// The pick waits on this hashing, and it can run for minutes, so it lives in a
-// worker: on the page thread each 64 MiB part was a ~120 ms long task. Worker
-// events are the adapter edge; a read or hash failure becomes UnknownError and
-// the caller reports the file as unreadable.
-const verifyInWorker = (
-  file: Blob,
-  parts: readonly ListedPart[],
-  partSizeBytes: number,
-  onChecked: (bytes: number) => void,
-) =>
-  Effect.callback<boolean, Cause.UnknownError>((resume) => {
+/**
+ * The pick waits on this hashing, and it can run for minutes, so it lives in a
+ * worker: on the page thread each 64 MiB part was a ~120 ms long task. Worker
+ * events are the adapter edge; a read or hash failure becomes UnknownError and
+ * the caller reports the file as unreadable.
+ */
+export const verifyInWorker = (request: VerifyRequest, onChecked: (bytes: number) => void) =>
+  Effect.callback<boolean | undefined, Cause.UnknownError>((resume) => {
     const worker = new Worker(new URL("hash.worker.ts", import.meta.url), { type: "module" });
     worker.addEventListener("message", ({ data }: MessageEvent<VerifyReply>) => {
       if ("checked" in data) {
@@ -62,9 +59,7 @@ const verifyInWorker = (
       resume(Effect.fail(new Cause.UnknownError(event, "hash worker crashed")));
     });
     // The options form: a worker takes a transfer list, not a target origin.
-    worker.postMessage({ file, partSize: partSizeBytes, parts } satisfies VerifyRequest, {
-      transfer: [],
-    });
+    worker.postMessage(request, { transfer: [] });
     // Interrupting the pick terminates the worker mid-hash.
     return Effect.sync(() => {
       worker.terminate();
@@ -245,10 +240,13 @@ export const resume = Effect.fn("Uploads.resume")(function* resume(
         problem =
           remote === "gone"
             ? "gone"
-            : yield* verifyInWorker(file, remote, record.partSize, (checked) => {
-                onChecking?.({ checked: before + checked, total });
-              }).pipe(
-                Effect.map((ok) => (ok ? undefined : ("changed" as const))),
+            : yield* verifyInWorker(
+                { file, partSize: record.partSize, parts: remote },
+                (checked) => {
+                  onChecking?.({ checked: before + checked, total });
+                },
+              ).pipe(
+                Effect.map((ok) => (ok === true ? undefined : ("changed" as const))),
                 Effect.catch(() => Effect.succeed("unreadable" as const)),
               );
         listedBytes = total;

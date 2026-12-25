@@ -27,9 +27,11 @@ import {
   DeliveryId,
   DeliveryNote,
   DeliveryNotFound,
+  DeliveryNotRevivable,
   DeliveryRefused,
   DeliveryTitle,
   NewDelivery,
+  SentFile,
   TransferId,
 } from "./delivery";
 import { DeliveryEmail, DeliveryNotShareable, SendDeliveryEmailPayload } from "./email";
@@ -38,8 +40,11 @@ import { EmailAddress, InterestJoined, JoinInterestPayload } from "./interest";
 import {
   DownloadEvent,
   LinkAccess,
+  LinkAsk,
+  LinkAsked,
   LinkExpired,
   LinkLocked,
+  LinkNotExpired,
   LinkNotFound,
   LinkNotReady,
   LinkPassword,
@@ -82,6 +87,7 @@ export class Api extends RpcGroup.make(
   Rpc.make("CreateDelivery", {
     error: Schema.Union([
       ...createErrors,
+      DeliveryNotRevivable,
       OverPlanLimit,
       RecipientNotConnected,
       RetentionNotInPlan,
@@ -99,6 +105,17 @@ export class Api extends RpcGroup.make(
   // The dashboard lists at most 50, so one call never needs more.
   Rpc.make("ClearDeliveries", {
     payload: Schema.Struct({ deliveryIds: Schema.Array(DeliveryId).check(Schema.isMaxLength(50)) }),
+  }).middleware(Authenticated),
+  // What a past delivery held, to compare with files picked to revive it.
+  Rpc.make("ListSentFiles", {
+    error: DeliveryNotFound,
+    payload: Schema.Struct({ deliveryId: DeliveryId }),
+    success: Schema.Array(SentFile),
+  }).middleware(Authenticated),
+  // Owner only. Takes every request for the delivery off the dashboard. The
+  // people who asked aren't told, and their addresses are deleted.
+  Rpc.make("DismissAsks", {
+    payload: Schema.Struct({ deliveryId: DeliveryId }),
   }).middleware(Authenticated),
   // Owner only. Both fields are replaced; an empty note removes it.
   Rpc.make("UpdateDelivery", {
@@ -264,6 +281,13 @@ export class Api extends RpcGroup.make(
       token: LinkToken,
     }),
     success: Unlocked,
+  }),
+  // Public. Only an expired link takes it; every other one fails as OpenLink
+  // does. Counted per client IP and per link.
+  Rpc.make("AskForLink", {
+    error: Schema.Union([LinkLocked, LinkNotExpired, LinkNotFound, RateLimited]),
+    payload: LinkAsk,
+    success: LinkAsked,
   }),
   // Public and best effort: a bad or dead link, or a locked one without its
   // unlock, records nothing and says nothing.

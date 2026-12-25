@@ -1,5 +1,8 @@
 import * as Schema from "effect/Schema";
 
+import { maxAskNoteLength } from "./delivery";
+import { EmailAddress } from "./interest";
+
 /** A shared link's or file request's credential, `${linkId}.${hmac}`. Only the API mints one. */
 export const LinkToken = Schema.String.check(Schema.isNonEmpty()).pipe(Schema.brand("LinkToken"));
 export type LinkToken = typeof LinkToken.Type;
@@ -52,8 +55,28 @@ export class LinkExpired extends Schema.TaggedError<
   { readonly brand: unique symbol }
 >()("LinkExpired", {
   expiredAt: Schema.DateFromString,
+  senderName: Schema.String,
   title: Schema.String,
 }) {}
+
+export const maxAskerNameLength = 60;
+
+/** Asks an expired link's sender for the files again. Empty text means left out. */
+export const LinkAsk = Schema.Struct({
+  ...LinkAccess.fields,
+  /** Gets one email if the link comes back. Never shown to the sender. */
+  email: Schema.NullOr(EmailAddress),
+  name: Schema.Trim.check(Schema.isMaxLength(maxAskerNameLength)),
+  note: Schema.Trim.check(Schema.isMaxLength(maxAskNoteLength)),
+});
+export type LinkAsk = typeof LinkAsk.Type;
+
+/** `willEmail` is false when no address was given or it wasn't kept. */
+export const LinkAsked = Schema.Struct({ willEmail: Schema.Boolean });
+export type LinkAsked = typeof LinkAsked.Type;
+
+/** The link works, or its files are uploading again, so there is nothing to ask for. */
+export class LinkNotExpired extends Schema.TaggedError<LinkNotExpired>()("LinkNotExpired", {}) {}
 
 export const passwordLength = { max: 128, min: 8 } as const;
 
