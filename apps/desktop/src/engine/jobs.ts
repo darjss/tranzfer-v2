@@ -242,6 +242,10 @@ const make = Effect.gen(function* makeJobs() {
     }
   };
 
+  /** Bytes that left and nobody confirmed yet. */
+  const onTheirWay = (kind: Job["kind"], key: number) =>
+    Math.min(live.onTheirWay(key), pace[kind].onTheirWay(key));
+
   // Adding up a job reads all its parts, so a report does it once.
   const added = (job: JobRow) => {
     const totals = store.totals(job);
@@ -252,7 +256,7 @@ const make = Effect.gen(function* makeJobs() {
     const queued: Queued = {
       key,
       kind,
-      left: Math.max(unconfirmed - live.onTheirWay(key), 0),
+      left: Math.max(unconfirmed - onTheirWay(kind, key), 0),
       pieces: kind === "upload" ? Math.max(files, partCount(unconfirmed)) : files,
       rank,
     };
@@ -294,7 +298,7 @@ const make = Effect.gen(function* makeJobs() {
         // Side by side they move the same amount, until the smaller one is through.
         beside += Math.min(other.left, job.left);
       } else {
-        const rest = Math.max(held * partSize(other.left) - live.onTheirWay(other.key), 0);
+        const rest = Math.max(held * partSize(other.left) - onTheirWay(other.kind, other.key), 0);
         parts += Math.min(other.left, job.left, rest);
       }
     }

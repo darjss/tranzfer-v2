@@ -12,8 +12,8 @@ const REMEMBERED_MS = 60_000;
 const SAVE_EVERY_MS = 10_000;
 
 interface Place {
-  /** What a stream had moved when this one began. */
-  at: number;
+  /** What a stream had moved when this one began, and the time it was charged. */
+  at: { each: number; shared: number };
   go: (() => void) | undefined;
   readonly job: number;
   /** In bytes, of the one request or file it is for. */
@@ -107,7 +107,7 @@ export const laneOf = (options: {
       if (running.size === 0) {
         hush();
       }
-      place.at = each;
+      place.at = { each, shared };
       running.add(place);
       turns += 1;
       held.set(place.job, (held.get(place.job) ?? 0) + 1);
@@ -124,6 +124,28 @@ export const laneOf = (options: {
       waiting.splice(waiting.indexOf(place), 1);
     }
     fill();
+  };
+
+  /** Bytes per second with no limit. Null until enough was measured. */
+  const line = () => {
+    // Checking what is here already takes time and moves nothing.
+    if (ms < ENOUGH_MS || bytes === 0) {
+      return null;
+    }
+    const quiet = performance.now() - quietSince;
+    const limited = limiter.waited() - quietWaited > quiet / 2;
+    // Bytes that were only sent never raise the speed. But when they are slow
+    // too, waiting for a part to land before saying so is a false promise.
+    return running.size > 0 && !limited
+      ? Math.min(bytes / ms, (bytes + moved) / (ms + quiet)) * 1000
+      : (bytes / ms) * 1000;
+  };
+  // Buffers on the way take megabytes at once. So what was sent counts only as
+  // far as the line can have carried it by now.
+  const movedBy = ({ at, size }: Place) => {
+    charge();
+    const carried = ((shared - at.shared) * (line() ?? Infinity)) / 1000;
+    return Math.min(each - at.each, carried, size);
   };
 
   return {
@@ -160,30 +182,22 @@ export const laneOf = (options: {
     filled: () => filled,
     /** How many streams a job has. */
     held: (job: number) => held.get(job) ?? 0,
-    /** Bytes per second with no limit. Null until enough was measured. */
-    line: () => {
-      // Checking what is here already takes time and moves nothing.
-      if (ms < ENOUGH_MS || bytes === 0) {
-        return null;
-      }
-      const quiet = performance.now() - quietSince;
-      const limited = limiter.waited() - quietWaited > quiet / 2;
-      // Bytes that were only sent never raise the speed. But when they are slow
-      // too, waiting for a part to land before saying so is a false promise.
-      return running.size > 0 && !limited
-        ? Math.min(bytes / ms, (bytes + moved) / (ms + quiet)) * 1000
-        : (bytes / ms) * 1000;
-    },
+    line,
     mark: (): Mark => {
       charge();
       return { at: performance.now(), shared, waited: limiter.waited() };
     },
+    /** What a job's streams moved since each began. */
+    onTheirWay: (job: number) =>
+      [...running]
+        .filter((place) => place.job === job)
+        .reduce((total, place) => total + movedBy(place), 0),
     /** Runs one request, or one file, of this many bytes on a stream of this lane. */
     stream:
       (job: number, size: number) =>
       <A, E, R>(effect: Effect.Effect<A, E, R>) =>
         Effect.suspend(() => {
-          const place: Place = { at: 0, go: undefined, job, size };
+          const place: Place = { at: { each: 0, shared: 0 }, go: undefined, job, size };
           return Effect.callback<void>((resume) => {
             place.go = () => {
               resume(Effect.void);
@@ -207,13 +221,13 @@ export const laneOf = (options: {
       if ((held.get(key) ?? 0) > 0) {
         return 0;
       }
-      const mine: Place = { at: 0, go: undefined, job: key, size: 0 };
+      const mine: Place = { at: { each, shared }, go: undefined, job: key, size: 0 };
       const line = [...waiting.filter(({ job }) => job !== key), mine];
       const ranks = new Map([...options.ranks(), [key, rank]]);
       const having = new Map(held);
-      const ends = [...running].map(({ at, job, size }) => ({
-        end: Math.max(size - (each - at), 0),
-        job,
+      const ends = [...running].map((place) => ({
+        end: place.size - movedBy(place),
+        job: place.job,
       }));
       let now = 0;
       let total = 0;
