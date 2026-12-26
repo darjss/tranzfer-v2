@@ -26,10 +26,13 @@ export const bytes = (size: number) => {
 export const files = (count: number) => `${count} ${count === 1 ? "file" : "files"}`;
 
 // Until as much is confirmed as is on its way, the confirmed bytes are a few
-// small files and say nothing about the speed.
-const paceWords = ({ arrival, confirmed }: Job, bytesPerSecond: number, inFlight: number) => {
+// small files and say nothing about the speed. On a slow line that can last for
+// a whole upload, so it says what goes on.
+const paceWords = ({ arrival, confirmed, kind }: Job, bytesPerSecond: number, inFlight: number) => {
+  const moving = kind === "upload" ? "uploading…" : "downloading…";
+  const unmeasured = inFlight > 0 ? moving : "starting…";
   const speed =
-    bytesPerSecond > 0 && confirmed >= inFlight ? `${bytes(bytesPerSecond)}/s` : "starting…";
+    bytesPerSecond > 0 && confirmed >= inFlight ? `${bytes(bytesPerSecond)}/s` : unmeasured;
   return arrival === null
     ? `${speed} · too early to say when it's done`
     : `${speed} · done ${estimateWords(arrival)}`;
