@@ -100,7 +100,7 @@ export class Transfers extends Context.Service<
       });
 
       const report = Effect.fnUntraced(function* report(status: EngineStatus) {
-        const { folders, inbox, jobs, pace, people, signedIn } = status;
+        const { busy, folders, inbox, jobs, pace, people, signedIn } = status;
         const { account: now, inbox: known, people: met } = yield* view.get;
         if (!signedIn && Account.guards.SignedIn(now)) {
           // A new engine without the session, or the server ended it. Either
@@ -110,6 +110,7 @@ export class Transfers extends Context.Service<
         }
         // A restarted engine hasn't asked yet; what this app knew still holds.
         yield* view.update({
+          busy,
           folders,
           inbox: inbox ?? (signedIn ? known : null),
           jobs,

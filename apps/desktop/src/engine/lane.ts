@@ -1,6 +1,5 @@
 import * as Effect from "effect/Effect";
 
-import type { JobRow } from "./job-store";
 import { limiterOf } from "./limiter";
 
 /** One slow or fast minute weighs about a fifth. A lasting change is three quarters of it in six. */
@@ -19,6 +18,24 @@ interface Place {
   /** In bytes, of the one request or file it is for. */
   readonly size: number;
 }
+
+/** What decides whose turn it is. */
+interface Standing {
+  held: number;
+  readonly rank: number;
+  served: number;
+}
+
+/** A job in line, as `waits` plays its turns ahead. */
+interface InLine extends Standing {
+  readonly job: number;
+  /** Of the requests or files it still wants a stream for. */
+  readonly sizes: number[];
+}
+
+/** First whoever was put first, then the job with the fewest streams, then the one whose last turn is longest ago. */
+const byTurn = (one: Standing, other: Standing) =>
+  other.rank - one.rank || one.held - other.held || one.served - other.served;
 
 /** Where a stream stood when its bytes last counted. */
 export interface Mark {
@@ -81,24 +98,25 @@ export const laneOf = (options: {
     moved = 0;
   };
 
-  // First whoever was put first, then the job with the fewest streams, then the
-  // one whose last turn is longest ago.
-  const pick = (
-    line: readonly Place[],
-    ranks: ReadonlyMap<number, number>,
-    having: ReadonlyMap<number, number>,
-  ) => {
-    const [next] = line.toSorted(
-      (one, other) =>
-        (ranks.get(other.job) ?? 0) - (ranks.get(one.job) ?? 0) ||
-        (having.get(one.job) ?? 0) - (having.get(other.job) ?? 0) ||
-        (served.get(one.job) ?? 0) - (served.get(other.job) ?? 0),
-    );
-    return next;
+  const standing = (job: number, ranks: ReadonlyMap<number, number>): Standing => ({
+    held: held.get(job) ?? 0,
+    rank: ranks.get(job) ?? 0,
+    served: served.get(job) ?? 0,
+  });
+  const pick = () => {
+    const ranks = options.ranks();
+    let best: { place: Place; stands: Standing } | undefined;
+    for (const place of waiting) {
+      const stands = standing(place.job, ranks);
+      if (best === undefined || byTurn(stands, best.stands) < 0) {
+        best = { place, stands };
+      }
+    }
+    return best?.place;
   };
   const fill = () => {
     while (running.size < options.streams()) {
-      const place = pick(waiting, options.ranks(), held);
+      const place = pick();
       if (place === undefined) {
         return;
       }
@@ -146,6 +164,36 @@ export const laneOf = (options: {
     charge();
     const carried = ((shared - at.shared) * (line() ?? Infinity)) / 1000;
     return Math.min(each - at.each, carried, size);
+  };
+
+  /** Plays ahead what the streams have now, and what is begun on them after that. */
+  const goThrough = () => {
+    const streams = Math.max(options.streams(), 1);
+    const ends = [...running].map((place) => ({
+      end: place.size - movedBy(place),
+      job: place.job,
+    }));
+    let now = 0;
+    let total = 0;
+    return {
+      begin: (job: number, size: number) => {
+        ends.push({ end: now + size, job });
+      },
+      total: () => total,
+      /** Goes on until a stream is free, and says whose ended on the way. */
+      untilFree: () => {
+        const ended: number[] = [];
+        ends.sort((one, other) => one.end - other.end);
+        while (ends.length >= streams) {
+          for (const { end, job } of ends.splice(0, 1)) {
+            total += (end - now) * (ends.length + 1);
+            now = end;
+            ended.push(job);
+          }
+        }
+        return ended;
+      },
+    };
   };
 
   return {
@@ -216,41 +264,70 @@ export const laneOf = (options: {
         }),
     streams: options.streams,
     take: limiter.take,
-    /** How many bytes go through before this job has a stream: nobody gives theirs up halfway. */
-    wait: ({ key, rank }: Pick<JobRow, "key" | "rank">) => {
-      if ((held.get(key) ?? 0) > 0) {
-        return 0;
+    /** How many bytes go through before any stream is free. */
+    untilFree: () => {
+      const ahead = goThrough();
+      ahead.untilFree();
+      return ahead.total();
+    },
+    /**
+     * How many bytes go through before each of these jobs has a stream: nobody
+     * gives theirs up halfway. One walk down the line answers for all of them,
+     * because each report asks for every job and a folder makes hundreds.
+     */
+    waits: (jobs: readonly number[]) => {
+      const waits = new Map<number, number>();
+      const ranks = options.ranks();
+      const inLine = new Map<number, InLine>();
+      const join = (job: number) => {
+        const known = inLine.get(job) ?? { ...standing(job, ranks), job, sizes: [] };
+        inLine.set(job, known);
+        return known;
+      };
+      for (const { job, size } of waiting) {
+        join(job).sizes.push(size);
       }
-      const mine: Place = { at: { each, shared }, go: undefined, job: key, size: 0 };
-      const line = [...waiting.filter(({ job }) => job !== key), mine];
-      const ranks = new Map([...options.ranks(), [key, rank]]);
-      const having = new Map(held);
-      const ends = [...running].map((place) => ({
-        end: place.size - movedBy(place),
-        job: place.job,
-      }));
-      let now = 0;
-      let total = 0;
-      for (;;) {
-        if (ends.length < options.streams()) {
-          const next = pick(line, ranks, having);
-          if (next === undefined || next === mine) {
-            return total;
+      const asked = new Set(jobs.filter((job) => (held.get(job) ?? 0) === 0));
+      for (const job of asked) {
+        join(job);
+      }
+      const line = [...inLine.values()].toSorted(byTurn);
+      const stand = (one: InLine) => {
+        const behind = line.findIndex((other) => byTurn(one, other) < 0);
+        line.splice(behind === -1 ? line.length : behind, 0, one);
+      };
+      const ahead = goThrough();
+      let turn = turns;
+      while (asked.size > 0) {
+        for (const job of ahead.untilFree()) {
+          const one = inLine.get(job);
+          if (one !== undefined) {
+            one.held -= 1;
+            if (one.sizes.length > 0) {
+              line.splice(line.indexOf(one), 1);
+              stand(one);
+            }
           }
-          line.splice(line.indexOf(next), 1);
-          having.set(next.job, (having.get(next.job) ?? 0) + 1);
-          ends.push({ end: now + next.size, job: next.job });
-        } else {
-          ends.sort((one, other) => other.end - one.end);
-          const first = ends.pop();
-          if (first === undefined) {
-            return total;
+        }
+        const one = line.shift();
+        if (one === undefined) {
+          break;
+        }
+        if (asked.delete(one.job)) {
+          waits.set(one.job, ahead.total());
+        }
+        const size = one.sizes.shift();
+        if (size !== undefined) {
+          ahead.begin(one.job, size);
+          turn += 1;
+          one.held += 1;
+          one.served = turn;
+          if (one.sizes.length > 0) {
+            stand(one);
           }
-          total += (first.end - now) * (ends.length + 1);
-          now = first.end;
-          having.set(first.job, (having.get(first.job) ?? 1) - 1);
         }
       }
+      return waits;
     },
   };
 };

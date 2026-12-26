@@ -35,6 +35,8 @@ const Session = Schema.String;
 
 /** What the engine reports, at most twice a second. */
 export const EngineStatus = Schema.Struct({
+  /** Something goes on by itself, which is what an overnight run waits for. */
+  busy: Schema.Boolean,
   folders: Schema.Array(Folder),
   /** Null until this session's first answer. */
   inbox: Schema.NullOr(Schema.Array(Arrival)),

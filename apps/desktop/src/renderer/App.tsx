@@ -3,10 +3,8 @@ import type { ParentProps } from "solid-js";
 import { css } from "styled-system/css";
 
 import { CardStage } from "../shared/cards";
-import { FolderItemState } from "../shared/folders";
 import { Account, Intent } from "../shared/snapshot";
 import type { Notice, Snapshot } from "../shared/snapshot";
-import { JobState } from "../shared/transfers";
 import { Button } from "./Button";
 import { Card } from "./Card";
 import { Folders } from "./Folders";
@@ -102,12 +100,7 @@ const SignedIn = (props: {
     <Show when={props.snapshot.pace}>
       {(pace) => (
         <Speed
-          busy={
-            props.snapshot.jobs.some(({ state }) => !JobState.isAnyOf(["Done", "Paused"])(state)) ||
-            props.snapshot.folders.some(({ items }) =>
-              items.some(({ state }) => FolderItemState.isAnyOf(["Offline", "Settling"])(state)),
-            )
-          }
+          busy={props.snapshot.busy}
           onBattery={props.snapshot.onBattery}
           pace={pace()}
           send={props.send}

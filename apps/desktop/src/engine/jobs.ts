@@ -48,6 +48,28 @@ interface Queued extends Pick<JobRow, "key" | "kind" | "rank"> {
   readonly pieces: number;
 }
 
+/** Adds up numbers of which none counts for more than `most`, without going through them each time. */
+const cappedSum = (numbers: readonly number[]) => {
+  const sorted = Float64Array.from(numbers).sort();
+  const sums = new Float64Array(sorted.length + 1);
+  for (const [index, value] of sorted.entries()) {
+    sums[index + 1] = (sums[index] ?? 0) + value;
+  }
+  return (most: number) => {
+    let low = 0;
+    let high = sorted.length;
+    while (low < high) {
+      const middle = Math.floor((low + high) / 2);
+      if ((sorted[middle] ?? 0) <= most) {
+        low = middle + 1;
+      } else {
+        high = middle;
+      }
+    }
+    return (sums[low] ?? 0) + (low === sorted.length ? 0 : (sorted.length - low) * most);
+  };
+};
+
 const isLate = (job: JobRow, arrival: number | null) => {
   const { late, needed_by: by } = job;
   const now = Date.now();
@@ -246,9 +268,7 @@ const make = Effect.gen(function* makeJobs() {
   const onTheirWay = (kind: Job["kind"], key: number) =>
     Math.min(live.onTheirWay(key), pace[kind].onTheirWay(key));
 
-  // Adding up a job reads all its parts, so a report does it once.
-  const added = (job: JobRow) => {
-    const totals = store.totals(job);
+  const count = ({ job, totals }: ReturnType<typeof store.totals>[number]) => {
     const { key, kind, rank } = job;
     // What is copied crosses no connection, so nobody waits for it here.
     const unconfirmed = Math.max(totals.bytes - totals.confirmed - live.toCopy(key), 0);
@@ -263,60 +283,92 @@ const make = Effect.gen(function* makeJobs() {
     return { job, queued, totals };
   };
 
+  // Adding up jobs reads all their parts, so a report does it once.
+  const added = (jobs: readonly JobRow[]) => store.totals(jobs).map(count);
+
   /** Jobs that are paused or stuck take nobody's turn. */
-  const queueOf = (jobs: readonly ReturnType<typeof added>[]) =>
+  const queueOf = (jobs: readonly ReturnType<typeof count>[]) =>
     jobs.flatMap(({ job, queued }) =>
       job.state === "active" && !JobState.guards.Stopped(live.state(job.key)) ? [queued] : [],
     );
 
+  /** One direction as a report finds it. Each job is held against it, so it is worked out once. */
+  const lineOf = (kind: Job["kind"], jobs: readonly Queued[], queue: readonly Queued[]) => {
+    const lane = pace[kind];
+    const here = queue.filter((job) => job.kind === kind);
+    return {
+      all: here.reduce((total, { left }) => total + left, 0),
+      keys: new Set(here.map(({ key }) => key)),
+      /** The few that have streams, and what is still to come of the parts on them. */
+      moving: here.flatMap((job) => {
+        const held = lane.held(job.key);
+        const parts = Math.max(held * partSize(job.left) - onTheirWay(kind, job.key), 0);
+        return held === 0 ? [] : [{ ...job, held, parts }];
+      }),
+      ranks: Map.groupBy(here, ({ rank }) => rank)
+        .entries()
+        .map(([rank, ranked]) => ({ capped: cappedSum(ranked.map(({ left }) => left)), rank }))
+        .toArray(),
+      streams: lane.streams(),
+      untilFree: lane.untilFree(),
+      waits: lane.waits(jobs.flatMap((job) => (job.kind === kind ? [job.key] : []))),
+    };
+  };
+
   /** The bytes that go through before a job is done: its own and those of others on the way. */
-  const workFor = (job: Queued, queue: readonly Queued[]) => {
+  const workFor = (job: Queued, line: ReturnType<typeof lineOf>, rank = job.rank) => {
     if (job.left === 0) {
       return 0;
     }
-    const lane = pace[job.kind];
-    const streams = Math.max(lane.held(job.key), 1);
+    const others = line.moving.filter(({ key }) => key !== job.key);
+    const held = pace[job.kind].held(job.key);
+    const streams = Math.max(held, 1);
     // With every piece on a stream it gets no more of them, however many others have.
     const isLast = job.pieces <= streams;
-    const most = job.left / streams;
+    // Side by side they move the same amount, until the smaller one is through.
+    const most = job.left / (isLast ? streams : 1);
     let ahead = 0;
     let beside = 0;
-    // Going first doesn't stop the parts of others that are on their way.
-    let parts = 0;
-    let all = job.left;
-    for (const other of queue) {
-      if (other.key === job.key || other.kind !== job.kind) {
-        continue;
+    for (const { capped, rank: theirs } of line.ranks) {
+      if (theirs > rank) {
+        ahead += capped(Infinity);
+      } else if (isLast || theirs === rank) {
+        beside += capped(most);
       }
-      const held = lane.held(other.key);
-      all += other.left;
-      if (other.rank > job.rank) {
-        ahead += other.left;
-      } else if (isLast) {
-        beside += Math.min(other.left, most * Math.max(held, 1));
-      } else if (other.rank === job.rank) {
-        // Side by side they move the same amount, until the smaller one is through.
-        beside += Math.min(other.left, job.left);
-      } else {
-        const rest = Math.max(held * partSize(other.left) - onTheirWay(other.kind, other.key), 0);
-        parts += Math.min(other.left, job.left, rest);
-      }
+    }
+    const isQueued = line.keys.has(job.key);
+    if (isQueued && (isLast || job.rank === rank)) {
+      beside -= most;
     }
     if (isLast) {
-      beside = Math.min(beside, most * Math.max(lane.streams() - streams, 0));
+      for (const other of others) {
+        if (other.rank <= rank) {
+          beside += Math.min(other.left, most * other.held) - Math.min(other.left, most);
+        }
+      }
+      beside = Math.min(beside, most * Math.max(line.streams - streams, 0));
+    } else {
+      // Going first doesn't stop the parts of others that are on their way.
+      for (const other of others) {
+        ahead += other.rank < rank ? Math.min(other.left, job.left, other.parts) : 0;
+      }
     }
-    return Math.min(Math.max(ahead + parts, lane.wait(job)) + job.left + beside, all);
+    const first = rank === job.rank ? (line.waits.get(job.key) ?? 0) : line.untilFree;
+    return Math.min(
+      Math.max(ahead, held > 0 ? 0 : first) + job.left + beside,
+      line.all + (isQueued ? 0 : job.left),
+    );
   };
 
   /** What gets a late job done sooner, of the things a person can do here. */
   const waysFor = (
     job: Queued,
-    queue: readonly Queued[],
+    line: ReturnType<typeof lineOf>,
     work: number,
     arrival: number,
   ): readonly Way[] => {
     const helps = (sooner: number | null) => sooner === null || sooner < arrival - WORTHWHILE_MS;
-    const ahead = workFor({ ...job, rank: Infinity }, queue);
+    const ahead = workFor(job, line, Infinity);
     const first = pace.arrival(job.kind, ahead);
     const unlimited = pace.arrival(job.kind, work, false);
     return [
@@ -328,11 +380,11 @@ const make = Effect.gen(function* makeJobs() {
   };
 
   const summary = (
-    { job, queued, totals }: ReturnType<typeof added>,
-    queue: readonly Queued[],
+    { job, queued, totals }: ReturnType<typeof count>,
+    line: ReturnType<typeof lineOf>,
   ): Job => {
     const over = job.state === "done" || job.state === "cancelling";
-    const work = workFor(queued, queue);
+    const work = over ? 0 : workFor(queued, line);
     const arrival = over ? null : pace.arrival(job.kind, work);
     const late = over ? job.late === 1 : isLate(job, arrival);
     const newlyLate = late && job.late === 0;
@@ -355,7 +407,7 @@ const make = Effect.gen(function* makeJobs() {
       version: job.version,
       ways:
         arrival !== null && job.needed_by !== null && arrival > job.needed_by
-          ? waysFor(queued, queue, work, arrival)
+          ? waysFor(queued, line, work, arrival)
           : [],
     };
   };
@@ -366,8 +418,13 @@ const make = Effect.gen(function* makeJobs() {
     const rows = Option.match(principal, { onNone: () => [], onSome: ({ id }) => store.jobs(id) });
     let done = 0;
     const listed = rows.filter((job) => job.state !== "done" || (done += 1) <= LISTED_DONE);
-    const counted = listed.map(added);
+    const counted = added(listed);
     const queue = queueOf(counted);
+    const asked = counted.map(({ queued }) => queued);
+    const lines = {
+      download: lineOf("download", asked, queue),
+      upload: lineOf("upload", asked, queue),
+    };
     // A delivery that is a job here has its own row already.
     const taken = new Set(
       listed.flatMap(({ delivery, kind }) => (kind === "download" ? [delivery] : [])),
@@ -393,7 +450,7 @@ const make = Effect.gen(function* makeJobs() {
     );
     return {
       inbox: Option.getOrNull(waiting),
-      jobs: counted.map((job) => summary(job, queue)),
+      jobs: counted.map((job) => summary(job, lines[job.job.kind])),
       pace: pace.settings(),
       signedIn: Option.isSome(principal),
     };
@@ -454,20 +511,15 @@ const make = Effect.gen(function* makeJobs() {
         onNone: () => [],
         onSome: ({ id }) => store.jobs(id),
       });
-      const queue = queueOf(jobs.filter(({ state }) => state === "active").map(added));
-      return pace.arrival(
-        "upload",
-        workFor(
-          {
-            key: 0,
-            kind: "upload",
-            left: bytes,
-            pieces: Math.max(files, partCount(bytes)),
-            rank: 0,
-          },
-          queue,
-        ),
-      );
+      const queue = queueOf(added(jobs.filter(({ state }) => state === "active")));
+      const draft: Queued = {
+        key: 0,
+        kind: "upload",
+        left: bytes,
+        pieces: Math.max(files, partCount(bytes)),
+        rank: 0,
+      };
+      return pace.arrival("upload", workFor(draft, lineOf("upload", [draft], queue)));
     }),
     /**
      * Ends an upload whose source changed on the way, so its item in the send
@@ -478,8 +530,7 @@ const make = Effect.gen(function* makeJobs() {
       withJob(key, (job) =>
         Effect.gen(function* recall() {
           yield* FiberMap.remove(fibers, key);
-          const { fileCount, filesDone } = store.totals(job);
-          if (filesDone < fileCount) {
+          if (store.totals([job]).some(({ totals }) => totals.filesDone < totals.fileCount)) {
             store.cancel(key, "waiting");
           }
           if (store.job(key, job.account)?.state !== "done") {

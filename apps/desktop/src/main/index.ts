@@ -99,6 +99,7 @@ const Main = Intents.pipe(
   Layer.provideMerge(
     View.layer({
       account: Account.cases.Checking.make({}),
+      busy: false,
       cards: {
         card: null,
         destinations: [],

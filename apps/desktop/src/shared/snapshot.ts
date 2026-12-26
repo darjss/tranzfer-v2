@@ -41,6 +41,8 @@ export type Account = typeof Account.Type;
 /** Everything the window shows. Main sends a whole one on every change. */
 export const Snapshot = Schema.Struct({
   account: Account,
+  /** Something goes on by itself, so a night's work can be asked for. */
+  busy: Schema.Boolean,
   cards: CardDesk,
   /** Picked and not sent yet. */
   draft: Schema.NullOr(Draft),

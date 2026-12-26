@@ -464,7 +464,7 @@ const make = Effect.gen(function* makeFolders() {
    * will be one. What waits for a person or for a disk doesn't.
    */
   const isBusy = (account: UserId) =>
-    store.jobs(account).some(({ state }) => state === "active" || state === "cancelling") ||
+    store.isWorking(account) ||
     store
       .folders(account)
       .filter(({ key, kind, state }) => kind === "send" && state === "active" && !missing.has(key))
@@ -573,14 +573,15 @@ const make = Effect.gen(function* makeFolders() {
       Effect.gen(function* withFolders() {
         const principal = yield* session.principal;
         const { people } = yield* inbox.latest;
+        const busy = Option.isSome(principal) && isBusy(principal.value.id);
         // An overnight run is over when nothing is left that goes on by itself.
-        const over =
-          status.pace.overnight && Option.isSome(principal) && !isBusy(principal.value.id);
+        const over = status.pace.overnight && Option.isSome(principal) && !busy;
         if (over) {
           yield* jobs.setOvernight(false);
         }
         return {
           ...status,
+          busy,
           folders: Option.match(principal, {
             onNone: () => [],
             onSome: ({ id }) => store.folders(id).map(summary),

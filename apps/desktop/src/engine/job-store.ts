@@ -140,6 +140,7 @@ const Totals = Schema.Struct({
   confirmed: Schema.Int,
   fileCount: Schema.Int,
   filesDone: Schema.Int,
+  job: Schema.Int,
   skipped: Schema.Int,
 });
 
@@ -188,6 +189,10 @@ const make = (db: DatabaseSync) => {
   };
 
   const jobsOf = all(JobRow, "SELECT * FROM job WHERE account = ? ORDER BY key DESC");
+  const working = all(
+    Key,
+    "SELECT key FROM job WHERE account = ? AND state IN ('active', 'cancelling') LIMIT 1",
+  );
   const jobAt = all(JobRow, "SELECT * FROM job WHERE key = ? AND account = ?");
   const insertJob = all(
     Key,
@@ -231,14 +236,15 @@ const make = (db: DatabaseSync) => {
   const restartDownload = run(
     "UPDATE download_file SET bytes = 0, etag = NULL, temp = NULL, target = NULL, reused = 0 WHERE job = ? AND id = ?",
   );
+  // A report adds up every job, and a query for each was most of its time.
   const downloadTotals = all(
     Totals,
-    `SELECT count(*) AS fileCount,
+    `SELECT job, count(*) AS fileCount,
        coalesce(sum(size), 0) AS bytes,
        coalesce(sum(state <> 'pending'), 0) AS filesDone,
        coalesce(sum(CASE state WHEN 'pending' THEN bytes ELSE size END), 0) AS confirmed,
        coalesce(sum(size * reused), 0) AS skipped
-     FROM download_file WHERE job = ?`,
+     FROM download_file WHERE job IN (SELECT value FROM json_each(?)) GROUP BY job`,
   );
   const insertUpload = run(
     `INSERT INTO upload_file (job, id, path, source, size, modified_at, fingerprint, fingerprint_version, part_size)
@@ -269,9 +275,9 @@ const make = (db: DatabaseSync) => {
     `SELECT number AS partNumber, size, etag FROM upload_part
      WHERE job = ? AND file = ? ORDER BY number`,
   );
-  const totals = all(
+  const uploadTotals = all(
     Totals,
-    `SELECT count(*) AS fileCount,
+    `SELECT job, count(*) AS fileCount,
        coalesce(sum(size), 0) AS bytes,
        coalesce(sum(state = 'complete'), 0) AS filesDone,
        coalesce(sum(CASE state WHEN 'complete' THEN size ELSE (
@@ -282,7 +288,7 @@ const make = (db: DatabaseSync) => {
          SELECT sum(part.size) FROM upload_part part
          WHERE part.job = upload_file.job AND part.file = upload_file.id AND part.copied = 1
        )), 0) AS skipped
-     FROM upload_file WHERE job = ?`,
+     FROM upload_file WHERE job IN (SELECT value FROM json_each(?)) GROUP BY job`,
   );
 
   const insertSendFolder = all(
@@ -439,6 +445,8 @@ const make = (db: DatabaseSync) => {
     everyFolder: all(FolderRow, "SELECT * FROM folder"),
     folder: (key: number, account: UserId): FolderRow | undefined => folderAt(key, account)[0],
     folders: all(FolderRow, "SELECT * FROM folder WHERE account = ? ORDER BY key"),
+    /** Whether a job goes on by itself. Asked for each report, so it reads one row. */
+    isWorking: (account: UserId) => working(account).length > 0,
     items: all(FolderItemRow, "SELECT * FROM folder_item WHERE folder = ? ORDER BY name"),
     job: (key: number, account: UserId): JobRow | undefined => jobAt(key, account)[0],
     jobs: (account: UserId) => jobsOf(account),
@@ -602,14 +610,22 @@ const make = (db: DatabaseSync) => {
     stop: (key: number, problem: Problem, file: string | null) => {
       setState("stopped", problem, file, key);
     },
-    totals: ({ key, kind }: JobRow) =>
-      (kind === "upload" ? totals : downloadTotals)(key)[0] ?? {
-        bytes: 0,
-        confirmed: 0,
-        fileCount: 0,
-        filesDone: 0,
-        skipped: 0,
-      },
+    totals: (jobs: readonly JobRow[]) => {
+      const keys = JSON.stringify(jobs.map(({ key }) => key));
+      const found = new Map(
+        [...uploadTotals(keys), ...downloadTotals(keys)].map(({ job, ...totals }) => [job, totals]),
+      );
+      return jobs.map((job) => ({
+        job,
+        totals: found.get(job.key) ?? {
+          bytes: 0,
+          confirmed: 0,
+          fileCount: 0,
+          filesDone: 0,
+          skipped: 0,
+        },
+      }));
+    },
     uploads: all(UploadFile, "SELECT * FROM upload_file WHERE job = ? ORDER BY path"),
   };
 };
