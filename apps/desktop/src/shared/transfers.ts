@@ -65,6 +65,15 @@ export const JobState = Schema.TaggedUnion({
 });
 export type JobState = typeof JobState.Type;
 
+/** Something that gets a late job done sooner, and when it would be done then. */
+export const Way = Schema.Struct({
+  /** Null when this line was never measured without a limit. */
+  arrival: Schema.NullOr(Schema.Finite),
+  /** `first`: ahead of the other jobs. `unlimited`: without the limit on sending. */
+  how: Schema.Literals(["first", "unlimited"]),
+});
+export type Way = typeof Way.Type;
+
 /** How many files a version has that the one before it didn't, and the other way around. */
 export const Changes = Schema.Struct({
   added: Schema.Int,
@@ -74,6 +83,11 @@ export const Changes = Schema.Struct({
 
 /** One delivery on its way, summed up. Its files never cross a process boundary. */
 export const Job = Schema.Struct({
+  /**
+   * When it will be done if it goes on from now, or was already. An upload is
+   * done when its link is live. Null when too little was measured to say.
+   */
+  arrival: Schema.NullOr(Schema.Finite),
   bytes: Schema.Finite,
   /** Null for a first version, and when the server couldn't say. */
   changes: Schema.NullOr(Changes),
@@ -85,6 +99,11 @@ export const Job = Schema.Struct({
   /** This computer's own id for the job. */
   key: Schema.Int,
   kind: Schema.Literals(["download", "upload"]),
+  /** It won't be done by `neededBy`, by more than the estimate wobbles. */
+  late: Schema.Boolean,
+  neededBy: Schema.NullOr(Schema.Int),
+  /** True only in the report that first says it is late, which can be the first after a restart. */
+  newlyLate: Schema.Boolean,
   /** Who it is for, or the one it is from. Empty for a link alone. */
   people: Schema.Array(Schema.String),
   /** Of `confirmed`, what was copied and so never crossed this connection. */
@@ -93,6 +112,8 @@ export const Job = Schema.Struct({
   title: Schema.String,
   /** Of a download. An upload is always 1 here. */
   version: Schema.Int,
+  /** Only for one that won't be done in time. */
+  ways: Schema.Array(Way),
 });
 export type Job = typeof Job.Type;
 
@@ -114,7 +135,7 @@ export const Arrival = Schema.Struct({
 });
 export type Arrival = typeof Arrival.Type;
 
-export const JobAction = Schema.Literals(["cancel", "pause", "resume", "retry"]);
+export const JobAction = Schema.Literals(["cancel", "first", "pause", "resume", "retry"]);
 export type JobAction = typeof JobAction.Type;
 
 /** Someone the signed-in person can send to. */
@@ -131,6 +152,8 @@ export class CannotSend extends Schema.TaggedError<CannotSend, { readonly brand:
 
 /** What a pick adds up to, before anything is sent. */
 export const Picked = Schema.Struct({
+  /** When it would be done if it were sent now. Null when nothing says. */
+  arrival: Schema.NullOr(Schema.Finite),
   bytes: Schema.Finite,
   fileCount: Schema.Int,
   /** Shortcuts, sockets and the like, which are left out. */

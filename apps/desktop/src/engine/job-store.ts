@@ -36,12 +36,18 @@ const JobRow = Schema.Struct({
   folder: Schema.NullOr(Schema.String),
   key: Schema.Int,
   kind: Schema.Literals(["download", "upload"]),
+  /** 1 once it was clear that it won't be done by `needed_by`. */
+  late: Schema.Int,
   link: Schema.NullOr(Schema.String),
   /** Where the disk of `folder` was mounted, when a landing folder made this job. */
   mount: Schema.NullOr(Schema.String),
+  /** When its sender needs it done. */
+  needed_by: Schema.NullOr(Schema.Int),
   people: Recipients,
   problem: Schema.NullOr(Problem),
   problem_file: Schema.NullOr(Schema.String),
+  /** Above 0 when somebody put it first. The highest goes first. */
+  rank: Schema.Int,
   retention_days: Schema.NullOr(RetentionDays),
   /** Who a download is from. */
   sender: Schema.NullOr(Schema.String),
@@ -134,6 +140,7 @@ const Totals = Schema.Struct({
   confirmed: Schema.Int,
   fileCount: Schema.Int,
   filesDone: Schema.Int,
+  job: Schema.Int,
   skipped: Schema.Int,
 });
 
@@ -151,6 +158,7 @@ const comparable = (etag: string) => {
 };
 
 const Key = Schema.Struct({ key: Schema.Int });
+const Rank = Schema.Struct({ key: Schema.Int, rank: Schema.Int });
 const Count = Schema.Struct({ count: Schema.Int });
 
 const make = (db: DatabaseSync) => {
@@ -181,11 +189,15 @@ const make = (db: DatabaseSync) => {
   };
 
   const jobsOf = all(JobRow, "SELECT * FROM job WHERE account = ? ORDER BY key DESC");
+  const working = all(
+    Key,
+    "SELECT key FROM job WHERE account = ? AND state IN ('active', 'cancelling') LIMIT 1",
+  );
   const jobAt = all(JobRow, "SELECT * FROM job WHERE key = ? AND account = ?");
   const insertJob = all(
     Key,
-    `INSERT INTO job (account, kind, delivery, title, people, retention_days, state)
-     VALUES (?, 'upload', ?, ?, ?, ?, 'active') RETURNING key`,
+    `INSERT INTO job (account, kind, delivery, title, people, retention_days, needed_by, state)
+     VALUES (?, 'upload', ?, ?, ?, ?, ?, 'active') RETURNING key`,
   );
   const insertDownload = all(
     Key,
@@ -224,20 +236,24 @@ const make = (db: DatabaseSync) => {
   const restartDownload = run(
     "UPDATE download_file SET bytes = 0, etag = NULL, temp = NULL, target = NULL, reused = 0 WHERE job = ? AND id = ?",
   );
+  // A report adds up every job, and a query for each was most of its time.
   const downloadTotals = all(
     Totals,
-    `SELECT count(*) AS fileCount,
+    `SELECT job, count(*) AS fileCount,
        coalesce(sum(size), 0) AS bytes,
        coalesce(sum(state <> 'pending'), 0) AS filesDone,
        coalesce(sum(CASE state WHEN 'pending' THEN bytes ELSE size END), 0) AS confirmed,
        coalesce(sum(size * reused), 0) AS skipped
-     FROM download_file WHERE job = ?`,
+     FROM download_file WHERE job IN (SELECT value FROM json_each(?)) GROUP BY job`,
   );
   const insertUpload = run(
     `INSERT INTO upload_file (job, id, path, source, size, modified_at, fingerprint, fingerprint_version, part_size)
      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
   );
   const setState = run("UPDATE job SET state = ?, problem = ?, problem_file = ? WHERE key = ?");
+  const setLate = run("UPDATE job SET late = ? WHERE key = ?");
+  const setNeededBy = run("UPDATE job SET needed_by = ?, late = 0 WHERE key = ?");
+  const ranks = all(Rank, "SELECT key, rank FROM job WHERE rank > 0");
   const remove = run("DELETE FROM job WHERE key = ?");
   const setLink = run("UPDATE job SET link = ? WHERE key = ?");
   const setObjectKey = run("UPDATE upload_file SET object_key = ? WHERE job = ? AND id = ?");
@@ -259,9 +275,9 @@ const make = (db: DatabaseSync) => {
     `SELECT number AS partNumber, size, etag FROM upload_part
      WHERE job = ? AND file = ? ORDER BY number`,
   );
-  const totals = all(
+  const uploadTotals = all(
     Totals,
-    `SELECT count(*) AS fileCount,
+    `SELECT job, count(*) AS fileCount,
        coalesce(sum(size), 0) AS bytes,
        coalesce(sum(state = 'complete'), 0) AS filesDone,
        coalesce(sum(CASE state WHEN 'complete' THEN size ELSE (
@@ -272,7 +288,7 @@ const make = (db: DatabaseSync) => {
          SELECT sum(part.size) FROM upload_part part
          WHERE part.job = upload_file.job AND part.file = upload_file.id AND part.copied = 1
        )), 0) AS skipped
-     FROM upload_file WHERE job = ?`,
+     FROM upload_file WHERE job IN (SELECT value FROM json_each(?)) GROUP BY job`,
   );
 
   const insertSendFolder = all(
@@ -328,9 +344,17 @@ const make = (db: DatabaseSync) => {
     title: string,
     people: readonly Person[],
     retentionDays: RetentionDays,
+    neededBy: number | null,
     files: readonly NewUploadFile[],
   ) => {
-    const [job] = insertJob(account, delivery, title, encodeRecipients(people), retentionDays);
+    const [job] = insertJob(
+      account,
+      delivery,
+      title,
+      encodeRecipients(people),
+      retentionDays,
+      neededBy,
+    );
     if (job === undefined) {
       throw new Error("SQLite returned no key for a new job");
     }
@@ -421,6 +445,8 @@ const make = (db: DatabaseSync) => {
     everyFolder: all(FolderRow, "SELECT * FROM folder"),
     folder: (key: number, account: UserId): FolderRow | undefined => folderAt(key, account)[0],
     folders: all(FolderRow, "SELECT * FROM folder WHERE account = ? ORDER BY key"),
+    /** Whether a job goes on by itself. Asked for each report, so it reads one row. */
+    isWorking: (account: UserId) => working(account).length > 0,
     items: all(FolderItemRow, "SELECT * FROM folder_item WHERE folder = ? ORDER BY name"),
     job: (key: number, account: UserId): JobRow | undefined => jobAt(key, account)[0],
     jobs: (account: UserId) => jobsOf(account),
@@ -450,6 +476,8 @@ const make = (db: DatabaseSync) => {
        ORDER BY state, name`,
     ),
     parts: partsOf,
+    putFirst: run("UPDATE job SET rank = 1 + (SELECT max(rank) FROM job) WHERE key = ?"),
+    ranks: () => new Map(ranks().map(({ key, rank }) => [key, rank])),
     remove: (key: number) => {
       remove(key);
     },
@@ -516,6 +544,7 @@ const make = (db: DatabaseSync) => {
           title,
           [{ id: connection, name: person }],
           defaultRetentionDays,
+          null,
           files,
         );
         setItemJob(job, item.key);
@@ -549,6 +578,13 @@ const make = (db: DatabaseSync) => {
     ) => {
       setLandFolder(account, path, mount, id, name, since);
     },
+    setLate: (key: number, late: boolean) => {
+      setLate(late ? 1 : 0, key);
+    },
+    /** Another time is another question, so whether it is late starts over. */
+    setNeededBy: (key: number, at: number | null) => {
+      setNeededBy(at, key);
+    },
     setReported: ({ id, job }: DownloadFile) => {
       setReported(job, id);
     },
@@ -574,14 +610,22 @@ const make = (db: DatabaseSync) => {
     stop: (key: number, problem: Problem, file: string | null) => {
       setState("stopped", problem, file, key);
     },
-    totals: ({ key, kind }: JobRow) =>
-      (kind === "upload" ? totals : downloadTotals)(key)[0] ?? {
-        bytes: 0,
-        confirmed: 0,
-        fileCount: 0,
-        filesDone: 0,
-        skipped: 0,
-      },
+    totals: (jobs: readonly JobRow[]) => {
+      const keys = JSON.stringify(jobs.map(({ key }) => key));
+      const found = new Map(
+        [...uploadTotals(keys), ...downloadTotals(keys)].map(({ job, ...totals }) => [job, totals]),
+      );
+      return jobs.map((job) => ({
+        job,
+        totals: found.get(job.key) ?? {
+          bytes: 0,
+          confirmed: 0,
+          fileCount: 0,
+          filesDone: 0,
+          skipped: 0,
+        },
+      }));
+    },
     uploads: all(UploadFile, "SELECT * FROM upload_file WHERE job = ? ORDER BY path"),
   };
 };

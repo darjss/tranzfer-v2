@@ -3,6 +3,7 @@ import * as Schema from "effect/Schema";
 
 import { CardDesk, DriveCount } from "./cards";
 import { CannotUseFolder, Folder, FolderAction, FolderChoice, FolderKind } from "./folders";
+import { LimitChange, Pace } from "./pace";
 import { Arrival, Draft, Job, JobAction, Person } from "./transfers";
 
 /** Why the app is signed out, when it isn't simply that nobody signed in. */
@@ -40,6 +41,8 @@ export type Account = typeof Account.Type;
 /** Everything the window shows. Main sends a whole one on every change. */
 export const Snapshot = Schema.Struct({
   account: Account,
+  /** Something goes on by itself, so a night's work can be asked for. */
+  busy: Schema.Boolean,
   cards: CardDesk,
   /** Picked and not sent yet. */
   draft: Schema.NullOr(Draft),
@@ -50,6 +53,9 @@ export const Snapshot = Schema.Struct({
   /** Null until Tranzfer first answered. */
   inbox: Schema.NullOr(Schema.Array(Arrival)),
   jobs: Schema.Array(Job),
+  onBattery: Schema.Boolean,
+  /** Null until the engine first answered. */
+  pace: Schema.NullOr(Pace),
   /** Who this account is connected to. Null until Tranzfer said. */
   people: Schema.NullOr(Schema.Array(Person)),
   /** The server's host, when it isn't production. */
@@ -97,10 +103,14 @@ export const Intent = Schema.TaggedUnion({
   /** `approved`: the `source` of files that needed a yes. `onlyProject` leaves its media here. */
   Send: {
     approved: Schema.Array(Schema.String),
+    neededBy: Schema.NullOr(Schema.Int),
     onlyProject: Schema.Boolean,
     people: Schema.Array(ConnectionId),
     retentionDays: RetentionDays,
   },
+  SetLimits: { change: LimitChange },
+  SetNeededBy: { at: Schema.NullOr(Schema.Int), key: Schema.Int },
+  SetOvernight: { on: Schema.Boolean },
   SetStartAtLogin: { enabled: Schema.Boolean },
   SignIn: {},
   SignOut: {},

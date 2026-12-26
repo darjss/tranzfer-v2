@@ -3,6 +3,7 @@ import { Notification, powerSaveBlocker } from "electron";
 import { CardStage, Verdict } from "../shared/cards";
 import { FolderState } from "../shared/folders";
 import type { Folder } from "../shared/folders";
+import { momentWords, spanWords } from "../shared/times";
 import { JobState } from "../shared/transfers";
 import type { Arrival, Job } from "../shared/transfers";
 
@@ -105,6 +106,36 @@ export const announce = (
   }
 };
 
+/**
+ * Tells the person about a delivery that was on time at the last look and no longer
+ * is. After a start there was no last look, and the engine knows what was said before.
+ */
+export const announceLate = (
+  before: readonly Job[],
+  now: readonly Job[],
+  settled: boolean,
+  open: () => void,
+) => {
+  const last = new Map(before.map((job) => [job.key, job]));
+  for (const { arrival, key, late, neededBy, newlyLate, state, title, ways } of now) {
+    const was = last.get(key);
+    // Whoever chose this time just now sees the answer in the window.
+    const isOld = was === undefined ? settled || !newlyLate : was.late || was.neededBy !== neededBy;
+    if (!late || neededBy === null || isOld) {
+      continue;
+    }
+    if (JobState.guards.Done(state)) {
+      continue;
+    }
+    const time = momentWords(neededBy);
+    const body =
+      arrival === null || neededBy <= Date.now()
+        ? `It was needed by ${time} and isn't done yet.`
+        : `It won't be done by ${time}. It's going to be about ${spanWords(arrival - neededBy)} late.`;
+    notify(title, ways.length > 0 ? `${body} Open Tranzfer to see what helps.` : body, open);
+  }
+};
+
 /** Tells the person about folders that paused because a connection ended. */
 export const announceFolders = (
   before: readonly Folder[],
@@ -126,9 +157,15 @@ export const announceFolders = (
 
 let blocker: number | undefined;
 
-/** Keeps the computer awake while bytes move, are checked or are being finished, and no longer. */
-export const keepAwake = (jobs: readonly Job[], card: CardStage) => {
-  const working = CardStage.guards.Copying(card) || jobs.some(({ state }) => isWorking(state));
+/**
+ * Keeps the computer awake while bytes move, are checked or are being finished,
+ * and no longer. Overnight it stays awake until the engine says the night's work
+ * is over, also while a job waits for the connection or a file in a folder isn't
+ * still yet: a computer that sleeps then never notices.
+ */
+export const keepAwake = (jobs: readonly Job[], card: CardStage, overnight: boolean) => {
+  const working =
+    overnight || CardStage.guards.Copying(card) || jobs.some(({ state }) => isWorking(state));
   if (working && blocker === undefined) {
     blocker = powerSaveBlocker.start("prevent-app-suspension");
   } else if (!working && blocker !== undefined) {

@@ -7,9 +7,10 @@ import { agreed } from "../shared/projects";
 import { Intent } from "../shared/snapshot";
 import { Draft } from "../shared/transfers";
 import { Button } from "./Button";
+import { NeededBy } from "./NeededBy";
 import { Project } from "./Project";
 import { scanWords } from "./project-words";
-import { bytes, cannotSendWords, files } from "./words";
+import { bytes, cannotSendWords, files, promiseWords } from "./words";
 
 const quiet = css({ color: "mut", textStyle: "sm" });
 const row = css({ display: "flex", flexWrap: "wrap", gap: "3", mt: "4" });
@@ -38,6 +39,7 @@ const Choose = (props: { send: (intent: Intent) => void }) => (
 const Form = (props: { draft: typeof Draft.cases.Ready.Type; send: (intent: Intent) => void }) => {
   const [chosen, setChosen] = createSignal<readonly ConnectionId[]>([]);
   const [days, setDays] = createSignal<RetentionDays>(defaultRetentionDays);
+  const [neededBy, setNeededBy] = createSignal<number | null>(null);
   // By where the files are, so a new look at the project can't move a yes to another file.
   const [approved, setApproved] = createSignal<readonly string[]>([]);
   const [onlyProject, setOnlyProject] = createSignal(false);
@@ -58,6 +60,8 @@ const Form = (props: { draft: typeof Draft.cases.Ready.Type; send: (intent: Inte
     }
     return lacking() === 0 ? "Send" : `Send without ${lacking() === 1 ? "it" : "them"}`;
   };
+  // The engine worked it out for what it listed, not for what somebody added or left out.
+  const arrival = () => (totals().bytes === props.draft.bytes ? props.draft.arrival : null);
   return (
     <>
       <h2 class={css({ fontSize: "17", fontWeight: "semibold", overflowWrap: "anywhere" })}>
@@ -185,6 +189,17 @@ const Form = (props: { draft: typeof Draft.cases.Ready.Type; send: (intent: Inte
           </For>
         </select>
       </label>
+      <div class={css({ mt: "3" })}>
+        <NeededBy
+          at={neededBy()}
+          onChange={(at) => {
+            setNeededBy(at);
+          }}
+        />
+        <p class={css({ color: "mut", mt: "1", textStyle: "sm" })}>
+          {promiseWords(arrival(), neededBy())}
+        </p>
+      </div>
       <p class={css({ color: "mut", mt: "2", textStyle: "sm" })}>
         {chosen().length > 0
           ? "It lands in their inbox. You also get a link to share."
@@ -205,6 +220,7 @@ const Form = (props: { draft: typeof Draft.cases.Ready.Type; send: (intent: Inte
             props.send(
               Intent.cases.Send.make({
                 approved: approved(),
+                neededBy: neededBy(),
                 onlyProject: onlyProject(),
                 people: chosen(),
                 retentionDays: days(),

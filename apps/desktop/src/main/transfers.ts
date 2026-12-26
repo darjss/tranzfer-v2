@@ -20,6 +20,7 @@ import type { ProjectHelp } from "../shared/projects";
 import { Account } from "../shared/snapshot";
 import type { Intent } from "../shared/snapshot";
 import { Draft } from "../shared/transfers";
+import type { LimitChange } from "../shared/pace";
 import type { EngineStatus } from "../shared/engine-rpc";
 import type { FolderAction, FolderChoice, FolderKind } from "../shared/folders";
 import type { CannotSend, JobAction, Scanned } from "../shared/transfers";
@@ -29,6 +30,8 @@ import { View } from "./view";
 import { isOurs } from "./window";
 
 const ONLINE_CHECK = "5 seconds";
+/** A promise in an open form ages, and a limit or another job can change it. */
+const QUOTE_AGAIN = "5 seconds";
 
 /** The OS's own dialog for files or folders. Empty when somebody closed it. */
 export const askPaths = (options: Electron.OpenDialogOptions) =>
@@ -75,6 +78,9 @@ export class Transfers extends Context.Service<
     readonly locateInFolder: Effect.Effect<void>;
     readonly reveal: (key: number) => Effect.Effect<void>;
     readonly send: (intent: typeof Intent.cases.Send.Type) => Effect.Effect<void>;
+    readonly setLimits: (change: LimitChange) => Effect.Effect<void>;
+    readonly setNeededBy: (key: number, at: number | null) => Effect.Effect<void>;
+    readonly setOvernight: (on: boolean) => Effect.Effect<void>;
     readonly useCandidate: (key: string, path: string) => Effect.Effect<void>;
     /** Looks again now. `fresh` also replaces connections that may be dead. */
     readonly wake: (fresh: boolean) => Effect.Effect<void>;
@@ -94,7 +100,7 @@ export class Transfers extends Context.Service<
       });
 
       const report = Effect.fnUntraced(function* report(status: EngineStatus) {
-        const { folders, inbox, jobs, people, signedIn } = status;
+        const { busy, folders, inbox, jobs, pace, people, signedIn } = status;
         const { account: now, inbox: known, people: met } = yield* view.get;
         if (!signedIn && Account.guards.SignedIn(now)) {
           // A new engine without the session, or the server ended it. Either
@@ -104,9 +110,11 @@ export class Transfers extends Context.Service<
         }
         // A restarted engine hasn't asked yet; what this app knew still holds.
         yield* view.update({
+          busy,
           folders,
           inbox: inbox ?? (signedIn ? known : null),
           jobs,
+          pace,
           people: people ?? (signedIn ? met : null),
         });
       });
@@ -133,6 +141,10 @@ export class Transfers extends Context.Service<
           yield* wake(true);
         }
         yield* Ref.set(online, is);
+        const onBattery = powerMonitor.isOnBatteryPower();
+        if (onBattery !== (yield* view.get).onBattery) {
+          yield* view.update({ onBattery });
+        }
       }).pipe(Effect.repeat(Schedule.spaced(ONLINE_CHECK)), Effect.forkScoped);
 
       const scanning = (paths: readonly string[], help: ProjectHelp) =>
@@ -191,6 +203,22 @@ export class Transfers extends Context.Service<
           ),
           Effect.catch(() => view.update({ draft: null })),
         );
+      const isSettled = (draft: Draft | null): draft is typeof Draft.cases.Ready.Type =>
+        draft !== null && Draft.guards.Ready(draft) && !draft.sending && draft.looking === null;
+      yield* Effect.gen(function* quoteAgain() {
+        const { draft } = yield* view.get;
+        if (isSettled(draft)) {
+          const { bytes, fileCount } = draft;
+          const arrival = yield* engine.call((client) => client.Quote({ bytes, fileCount }));
+          if ((yield* view.get).draft === draft) {
+            yield* view.update({ draft: { ...draft, arrival } });
+          }
+        }
+      }).pipe(
+        Effect.ignore({ log: "Debug" }),
+        Effect.repeat(Schedule.spaced(QUOTE_AGAIN)),
+        Effect.forkScoped,
+      );
       // The form stays while a project is looked at again, with what was ticked in it.
       const readAgain = (change: (help: ProjectHelp) => ProjectHelp) =>
         Effect.gen(function* readAgain() {
@@ -326,15 +354,10 @@ export class Transfers extends Context.Service<
               }
             }),
           ),
-        send: ({ approved, onlyProject, people: chosen, retentionDays }) =>
+        send: ({ approved, neededBy, onlyProject, people: chosen, retentionDays }) =>
           Effect.gen(function* send() {
             const { draft } = yield* view.get;
-            if (
-              draft === null ||
-              !Draft.guards.Ready(draft) ||
-              draft.sending ||
-              draft.looking !== null
-            ) {
+            if (!isSettled(draft)) {
               return;
             }
             const { help, paths } = yield* Ref.get(picked);
@@ -350,9 +373,10 @@ export class Transfers extends Context.Service<
             yield* engine
               .call((client) =>
                 draft.project === null
-                  ? client.Send({ paths, people, retentionDays })
+                  ? client.Send({ neededBy, paths, people, retentionDays })
                   : client.SendListed({
                       files: agreed(draft.project.files, approved, onlyProject),
+                      neededBy,
                       people,
                       retentionDays,
                     }),
@@ -374,6 +398,9 @@ export class Transfers extends Context.Service<
                 Effect.catch(() => settle(draft)),
               );
           }),
+        setLimits: (change) => tell((client) => client.SetLimits({ change })),
+        setNeededBy: (key, at) => tell((client) => client.SetNeededBy({ at, key })),
+        setOvernight: (on) => tell((client) => client.SetOvernight({ on })),
         // The window can only name a file it was shown.
         useCandidate: (key, path) =>
           Effect.flatMap(missing(key), (file) =>

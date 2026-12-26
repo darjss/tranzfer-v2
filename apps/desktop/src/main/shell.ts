@@ -13,6 +13,7 @@ import * as Stream from "effect/Stream";
 import { CardStage } from "../shared/cards";
 import { SNAPSHOT } from "../shared/channels";
 import type { Folder } from "../shared/folders";
+import { Account } from "../shared/snapshot";
 import type { Arrival, Job } from "../shared/transfers";
 import { AccountHolder } from "./account";
 import {
@@ -20,6 +21,7 @@ import {
   announceArrivals,
   announceCard,
   announceFolders,
+  announceLate,
   keepAwake,
   trayWords,
 } from "./presence";
@@ -214,8 +216,13 @@ export class Shell extends Context.Service<
         const { stage } = snapshot.cards;
         if (snapshot.jobs !== jobs || stage !== card) {
           announce(jobs, snapshot.jobs, settled, () => run(open));
+          announceLate(jobs, snapshot.jobs, settled, () => run(open));
           announceCard(card, stage, () => run(open));
-          keepAwake(snapshot.jobs, stage);
+          keepAwake(
+            snapshot.jobs,
+            stage,
+            snapshot.pace?.overnight === true && Account.guards.SignedIn(snapshot.account),
+          );
           ({ jobs } = snapshot);
           card = stage;
           // Rebuilding an open menu closes it, so only when the words change.

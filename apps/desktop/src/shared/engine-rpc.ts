@@ -12,6 +12,7 @@ import * as RpcGroup from "effect/rpc/RpcGroup";
 
 import { CardReport, DriveCount } from "./cards";
 import { CannotUseFolder, Folder, FolderAction, FolderChoice, FolderKind } from "./folders";
+import { LimitChange, Pace } from "./pace";
 import { ListedFile, ProjectHelp, ScanProgress } from "./projects";
 import { Arrival, CannotSend, Job, JobAction, Person, Picked, Scanned } from "./transfers";
 
@@ -34,10 +35,13 @@ const Session = Schema.String;
 
 /** What the engine reports, at most twice a second. */
 export const EngineStatus = Schema.Struct({
+  /** Something goes on by itself, which is what an overnight run waits for. */
+  busy: Schema.Boolean,
   folders: Schema.Array(Folder),
   /** Null until this session's first answer. */
   inbox: Schema.NullOr(Schema.Array(Arrival)),
   jobs: Schema.Array(Job),
+  pace: Pace,
   /** Who this account is connected to. Null until it was asked. */
   people: Schema.NullOr(Schema.Array(Person)),
   /** False until main hands over a session, and again once the server refused it. */
@@ -77,12 +81,18 @@ export class EngineRpc extends RpcGroup.make(
     stream: true,
     success: Schema.Union([ScanProgress, Scanned]),
   }),
+  // When files somebody picked would be done, asked again while the form is open.
+  Rpc.make("Quote", {
+    payload: Schema.Struct({ bytes: Schema.Finite, fileCount: Schema.Int }),
+    success: Picked.fields.arrival,
+  }),
   // Null when Tranzfer couldn't be asked.
   Rpc.make("ListPeople", { success: Schema.NullOr(Schema.Array(Person)) }),
   // Stores the job and starts it. It is safe from here on, online or not.
   Rpc.make("Send", {
     error: CannotSend,
     payload: Schema.Struct({
+      neededBy: Schema.NullOr(Schema.Int),
       paths: Schema.Array(Schema.String),
       people: Schema.Array(Person),
       retentionDays: RetentionDays,
@@ -93,6 +103,7 @@ export class EngineRpc extends RpcGroup.make(
     error: CannotSend,
     payload: Schema.Struct({
       files: Schema.Array(ListedFile),
+      neededBy: Schema.NullOr(Schema.Int),
       people: Schema.Array(Person),
       retentionDays: RetentionDays,
     }),
@@ -134,6 +145,13 @@ export class EngineRpc extends RpcGroup.make(
     success: CardReport,
   }),
   Rpc.make("Act", { payload: Schema.Struct({ action: JobAction, key: Schema.Int }) }),
+  // Both hold at once, for what is moving too, and outlive this process.
+  Rpc.make("SetLimits", { payload: Schema.Struct({ change: LimitChange }) }),
+  Rpc.make("SetOvernight", { payload: Schema.Struct({ on: Schema.Boolean }) }),
+  // Null when it no longer matters when an upload is done.
+  Rpc.make("SetNeededBy", {
+    payload: Schema.Struct({ at: Schema.NullOr(Schema.Int), key: Schema.Int }),
+  }),
   // The link of an upload, once the server made it.
   Rpc.make("GetLink", {
     payload: Schema.Struct({ key: Schema.Int }),

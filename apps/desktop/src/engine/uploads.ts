@@ -39,15 +39,17 @@ import { matchesOnThread } from "./hashing";
 import { JobStore } from "./job-store";
 import type { JobRow, NewUploadFile, UploadFile } from "./job-store";
 import { Live } from "./live";
+import { Pace } from "./pace";
 import { Session } from "./session";
 import { bodyOf, identify, identifyListed, inspect, openSource } from "./source";
 import type { Source } from "./source";
 import { answered, Blocked, eachOf, retryQuickly, Stalled } from "./trouble";
 import { watched } from "./watched";
 
-// Six streams fill a fast line to R2, as in the browser (docs/BENCHMARKS.md).
-// The whole engine shares them, so jobs side by side don't multiply sockets.
-const STREAMS = 6;
+// As many as there are streams (pace.ts), so one job alone can use them all, and
+// one more part in line. Without it a stream goes to the next job each time a
+// part lands, even when this one was put first.
+const PARTS_PER_FILE = 7;
 const FILES_PER_JOB = 6;
 const FINGERPRINTS = 4;
 // Storage copies by itself, so these take nothing from the six above.
@@ -58,10 +60,10 @@ const COPY_RETRIES = { schedule: Schedule.exponential("1 second"), times: 6 };
 const ended = () => Effect.fail(new Blocked({ file: null, problem: "ended" }));
 
 const make = Effect.gen(function* makeUploads() {
+  const { upload: lane } = yield* Pace;
   const live = yield* Live;
   const session = yield* Session;
   const store = yield* JobStore;
-  const streams = yield* Semaphore.make(STREAMS);
   // Files whose stored parts this process checked, by the stamp they had then.
   // Losing it means hashing again, never trusting less.
   const proven = new Map<string, string>();
@@ -145,11 +147,17 @@ const make = Effect.gen(function* makeUploads() {
   ) {
     let sent = 0;
     return yield* watched(async (signal, beat) => {
-      const body = bodyOf(source, file.path, range, (bytes) => {
-        beat();
-        sent += bytes;
-        live.inFlight(file.job, bytes);
-      });
+      const body = bodyOf(
+        source,
+        file.path,
+        range,
+        async (most) => await lane.take(most, signal),
+        (bytes) => {
+          beat();
+          sent += bytes;
+          live.inFlight(file.job, bytes);
+        },
+      );
       const init = {
         body: range.end === range.start ? null : body.stream,
         // Node needs it to stream a body; the DOM types here don't know it.
@@ -183,11 +191,15 @@ const make = Effect.gen(function* makeUploads() {
   ) {
     // From here the object may exist without us hearing of it.
     store.setFileState(file, "completing");
-    const { intact, status } = yield* streams.withPermit(
-      Effect.flatMap(sign(file, UploadRequest.cases.Put.make({})), (signed) =>
-        put(file, source, signed, { end: file.size, start: 0 }),
-      ),
-    );
+    const { intact, status } = yield* Effect.gen(function* send() {
+      const mark = lane.mark();
+      const signed = yield* sign(file, UploadRequest.cases.Put.make({}));
+      const answer = yield* put(file, source, signed, { end: file.size, start: 0 });
+      if (answer.status === 200) {
+        lane.confirmed(mark, file.size);
+      }
+      return answer;
+    }).pipe(lane.stream(file.job, file.size));
     // 412: an earlier PUT landed and its response was lost.
     if (status === 412) {
       return;
@@ -273,6 +285,7 @@ const make = Effect.gen(function* makeUploads() {
     function* sendPart(file: UploadFile, uploadId: string, source: Source, partNumber: number) {
       const start = (partNumber - 1) * file.part_size;
       const end = Math.min(start + file.part_size, file.size);
+      const mark = lane.mark();
       const signed = yield* sign(file, UploadRequest.cases.Part.make({ partNumber, uploadId }));
       const { etag, intact, status } = yield* put(file, source, signed, { end, start });
       if (status !== 200) {
@@ -286,8 +299,9 @@ const make = Effect.gen(function* makeUploads() {
       }
       store.addPart(file, { etag, partNumber, size: end - start }, false);
       live.confirmed(file.job, end - start);
+      lane.confirmed(mark, end - start);
     },
-    streams.withPermits(1),
+    (part, file) => lane.stream(file.job, Math.min(file.part_size, file.size))(part),
     retryQuickly,
   );
 
@@ -443,6 +457,9 @@ const make = Effect.gen(function* makeUploads() {
     return uploadId;
   });
 
+  const unsent = (file: UploadFile) =>
+    store.parts(file.job, file.id).reduce((left, { size }) => left - size, file.size);
+
   /** One file from wherever it stands to complete, or to the reason it isn't. */
   const sendFile = Effect.fn("Uploads.file")(function* sendFile(
     file: UploadFile,
@@ -473,6 +490,9 @@ const make = Effect.gen(function* makeUploads() {
       }
     }
     const begun = stored === undefined ? file.upload_id : yield* copyStored(file, source, stored);
+    if (stored !== undefined) {
+      live.wontCopy(file.job, unsent(file));
+    }
     // Copying makes a small file multipart too. It stays that way, so a PUT and
     // a multipart upload never both write one object.
     if (isSinglePut(file.size) && begun === null) {
@@ -484,7 +504,9 @@ const make = Effect.gen(function* makeUploads() {
       const missing = Array.from({ length: partCount(file.size) }, (_, index) => index + 1).filter(
         (partNumber) => !held.has(partNumber),
       );
-      yield* eachOf(missing, STREAMS, (partNumber) => sendPart(file, uploadId, source, partNumber));
+      yield* eachOf(missing, PARTS_PER_FILE, (partNumber) =>
+        sendPart(file, uploadId, source, partNumber),
+      );
       yield* complete(file, uploadId);
     }
     if (Option.isNone(yield* settle(file))) {
@@ -537,6 +559,7 @@ const make = Effect.gen(function* makeUploads() {
     title: string,
     people: readonly Person[],
     retentionDays: RetentionDays,
+    neededBy: number | null,
   ) {
     const principal = yield* session.principal;
     if (Option.isNone(principal)) {
@@ -545,7 +568,15 @@ const make = Effect.gen(function* makeUploads() {
     const identified = yield* files;
     const delivery = DeliveryId.make(crypto.randomUUID());
     return Option.some(
-      store.addUpload(principal.value.id, delivery, title, people, retentionDays, identified),
+      store.addUpload(
+        principal.value.id,
+        delivery,
+        title,
+        people,
+        retentionDays,
+        neededBy,
+        identified,
+      ),
     );
   });
 
@@ -568,6 +599,12 @@ const make = Effect.gen(function* makeUploads() {
       const files = store.uploads(job.key).filter(({ state }) => state !== "complete");
       const stored =
         files.length === 0 ? new Map<TransferId, StoredFile>() : yield* storedFiles(job);
+      live.expectCopies(
+        job.key,
+        files
+          .filter(({ id, state }) => stored.has(id) && state !== "completing")
+          .reduce((total, file) => total + unsent(file), 0),
+      );
       // Side by side, so hashing never holds up what has to be sent.
       const lanes = [
         files.filter(({ id }) => !stored.has(id)),
@@ -594,10 +631,11 @@ const make = Effect.gen(function* makeUploads() {
       paths: readonly string[],
       people: readonly Person[],
       retentionDays: RetentionDays,
+      neededBy: number | null,
     ) {
       const { files, title } = yield* inspect(paths);
       const identified = Effect.forEach(files, identify, { concurrency: FINGERPRINTS });
-      return yield* begin(identified, title, people, retentionDays);
+      return yield* begin(identified, title, people, retentionDays, neededBy);
     }),
 
     /** Sends exactly these files, or none if one isn't what it was in the list. */
@@ -605,10 +643,11 @@ const make = Effect.gen(function* makeUploads() {
       files: readonly ListedFile[],
       people: readonly Person[],
       retentionDays: RetentionDays,
+      neededBy: number | null,
     ) {
       yield* Effect.mapError(checkFiles(files), ({ reason }) => new CannotSend({ reason }));
       const identified = Effect.forEach(files, identifyListed, { concurrency: FINGERPRINTS });
-      return yield* begin(identified, deliveryTitle(files), people, retentionDays);
+      return yield* begin(identified, deliveryTitle(files), people, retentionDays, neededBy);
     }),
   };
 });

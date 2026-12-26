@@ -12,6 +12,7 @@ import { Inbox } from "./Inbox";
 import { Jobs } from "./Jobs";
 import { Mark } from "./Mark";
 import { Send } from "./Send";
+import { Speed } from "./Speed";
 
 const notices: Record<Notice, string> = {
   browser: "We couldn't open your browser. Try again.",
@@ -96,6 +97,16 @@ const SignedIn = (props: {
     <Card desk={props.snapshot.cards} send={props.send} />
     <Inbox inbox={props.snapshot.inbox} send={props.send} />
     <Folders send={props.send} snapshot={props.snapshot} />
+    <Show when={props.snapshot.pace}>
+      {(pace) => (
+        <Speed
+          busy={props.snapshot.busy}
+          onBattery={props.snapshot.onBattery}
+          pace={pace()}
+          send={props.send}
+        />
+      )}
+    </Show>
   </>
 );
 

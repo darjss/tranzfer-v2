@@ -16,6 +16,8 @@ interface Running {
   skipped: number;
   speed: number;
   state: JobState;
+  /** Not where they go yet, but they will be copied there. */
+  toCopy: number;
 }
 
 const starting = (): Running => ({
@@ -26,6 +28,7 @@ const starting = (): Running => ({
   skipped: 0,
   speed: 0,
   state: JobState.cases.Moving.make({ bytesPerSecond: 0, inFlight: 0 }),
+  toCopy: 0,
 });
 
 const make = Effect.gen(function* makeLive() {
@@ -52,6 +55,11 @@ const make = Effect.gen(function* makeLive() {
       const job = jobs.get(key);
       return job === undefined ? 0 : job.confirmed + job.skipped;
     },
+    /** How much of what is left looks like something that can be copied. */
+    expectCopies: (key: number, bytes: number) => {
+      of(key).toCopy = bytes;
+      changed();
+    },
     forget: (key: number) => {
       jobs.delete(key);
       changed();
@@ -65,6 +73,8 @@ const make = Effect.gen(function* makeLive() {
       job.inFlight = Math.max(job.inFlight + bytes, 0);
       changed();
     },
+    /** Bytes handed to the network that nobody confirmed yet. */
+    onTheirWay: (key: number) => jobs.get(key)?.inFlight ?? 0,
     pulse,
     show: (key: number, state: JobState) => {
       const job = of(key);
@@ -87,7 +97,9 @@ const make = Effect.gen(function* makeLive() {
     },
     /** Bytes that are where they go without crossing this connection. */
     skipped: (key: number, bytes: number) => {
-      of(key).skipped += bytes;
+      const job = of(key);
+      job.skipped += bytes;
+      job.toCopy = Math.max(job.toCopy - bytes, 0);
       changed();
     },
     state: (key: number): JobState => {
@@ -98,6 +110,13 @@ const make = Effect.gen(function* makeLive() {
       return job.inFlight > 0 || job.aside === undefined
         ? JobState.cases.Moving.make({ bytesPerSecond: job.speed, inFlight: job.inFlight })
         : job.aside;
+    },
+    toCopy: (key: number) => jobs.get(key)?.toCopy ?? 0,
+    /** These couldn't be copied after all, so they cross the connection. */
+    wontCopy: (key: number, bytes: number) => {
+      const job = of(key);
+      job.toCopy = Math.max(job.toCopy - bytes, 0);
+      changed();
     },
   };
 });

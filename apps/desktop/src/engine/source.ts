@@ -86,12 +86,14 @@ export type Source = Effect.Success<ReturnType<typeof openSource>>;
 /**
  * Bytes `start` to `end` as a request body, one chunk in memory at a time. The
  * last chunk leaves only if nothing touched the file since it was opened, so
- * storage never completes a request that mixes two versions of it.
+ * storage never completes a request that mixes two versions of it. `allow`
+ * says how many of the bytes asked for may go now, once some may.
  */
 export const bodyOf = (
   source: Source,
   path: string,
   range: { readonly end: number; readonly start: number },
+  allow: (most: number) => Promise<number>,
   onRead: (bytes: number) => void,
 ) => {
   const md5 = createHash("md5");
@@ -104,12 +106,11 @@ export const bodyOf = (
           controller.close();
           return;
         }
+        const allowed = await allow(Math.min(CHUNK, range.end - at));
         // The adapter edge: a throw here is all fetch hears, and it can't say
         // whether the disk or the network failed.
         try {
-          const bytes = new Uint8Array(
-            await source.file.slice(at, Math.min(at + CHUNK, range.end)).arrayBuffer(),
-          );
+          const bytes = new Uint8Array(await source.file.slice(at, at + allowed).arrayBuffer());
           at += bytes.byteLength;
           if (at >= range.end && !(await source.untouched())) {
             // The next attempt looks at the file again and says what changed.

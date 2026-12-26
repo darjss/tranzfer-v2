@@ -25,6 +25,7 @@ import { JobStore } from "./job-store";
 import { Jobs } from "./jobs";
 import { Live } from "./live";
 import { LocalDatabase } from "./local-database";
+import { Pace } from "./pace";
 import { scan } from "./projects/scan";
 import { Server } from "./server";
 import { Session } from "./session";
@@ -99,13 +100,17 @@ const Handlers = EngineRpc.toLayer(
       GetLink: ({ key }) => Effect.map(jobs.link(key), (link) => link ?? null),
       Health: () => Effect.succeed({ schemaVersion: local.schemaVersion }),
       Inspect: ({ paths }) =>
-        Effect.map(inspect(paths), ({ bytes, files, skipped, title }) => ({
-          bytes,
-          fileCount: files.length,
-          skipped,
-          title,
-        })),
+        Effect.flatMap(inspect(paths), ({ bytes, files, skipped, title }) =>
+          Effect.map(jobs.quote(bytes, files.length), (arrival) => ({
+            arrival,
+            bytes,
+            fileCount: files.length,
+            skipped,
+            title,
+          })),
+        ),
       ListPeople: () => Effect.orElseSucceed(inbox.askPeople, () => null),
+      Quote: ({ bytes, fileCount }) => jobs.quote(bytes, fileCount),
       Restore: ({ session }) =>
         server.me(session).pipe(
           Effect.tap(local.remember),
@@ -128,6 +133,7 @@ const Handlers = EngineRpc.toLayer(
             scan(paths, help, (progress) => {
               Queue.offerUnsafe(queue, progress);
             }).pipe(
+              Effect.bind("arrival", ({ bytes, fileCount }) => jobs.quote(bytes, fileCount)),
               Effect.tap((result) => Queue.offer(queue, result)),
               Effect.andThen(Queue.end(queue)),
             ),
@@ -140,18 +146,27 @@ const Handlers = EngineRpc.toLayer(
             ),
           ),
         ),
-      Send: ({ paths, people, retentionDays }) =>
+      Send: ({ neededBy, paths, people, retentionDays }) =>
         Effect.flatMap(
-          uploads.send(paths, people, retentionDays),
+          uploads.send(paths, people, retentionDays, neededBy),
           Option.match({ onNone: () => Effect.void, onSome: jobs.start }),
         ),
-      SendListed: ({ files, people, retentionDays }) =>
+      SendListed: ({ files, neededBy, people, retentionDays }) =>
         Effect.flatMap(
-          uploads.sendListed(files, people, retentionDays),
+          uploads.sendListed(files, people, retentionDays, neededBy),
           Option.match({ onNone: () => Effect.void, onSome: jobs.start }),
         ),
+      SetLimits: ({ change }) => jobs.setLimits(change),
+      SetNeededBy: ({ at, key }) => jobs.setNeededBy(key, at),
+      SetOvernight: ({ on }) => jobs.setOvernight(on),
       SignOut: ({ session }) =>
-        server.signOut(session).pipe(Effect.andThen(local.forget), Effect.andThen(current.end)),
+        server
+          .signOut(session)
+          .pipe(
+            Effect.andThen(jobs.setOvernight(false)),
+            Effect.andThen(local.forget),
+            Effect.andThen(current.end),
+          ),
       Wake: ({ fresh }) => Effect.andThen(inbox.look, jobs.wake(fresh)),
       Watch: () => folders.status,
       Where: ({ key }) => Effect.map(jobs.where(key), (path) => path ?? null),
@@ -194,7 +209,7 @@ const Engine = RpcServer.layer(EngineRpc).pipe(
   Layer.provide(Folders.layer),
   Layer.provide(Jobs.layer),
   Layer.provide([Downloads.layer, Uploads.layer]),
-  Layer.provide(Inbox.layer),
+  Layer.provide([Inbox.layer, Pace.layer]),
   Layer.provide([JobStore.layer, Live.layer, Session.layer]),
   Layer.provide([
     LocalDatabase.layer(join(dataDir, "engine.sqlite")),

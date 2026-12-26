@@ -459,6 +459,25 @@ const make = Effect.gen(function* makeFolders() {
     };
   };
 
+  /**
+   * Whether something goes on by itself: a job, or an item of a send folder that
+   * will be one. What waits for a person or for a disk doesn't.
+   */
+  const isBusy = (account: UserId) =>
+    store.isWorking(account) ||
+    store
+      .folders(account)
+      .filter(({ key, kind, state }) => kind === "send" && state === "active" && !missing.has(key))
+      .flatMap(({ key }) => store.items(key))
+      .some(({ job, key, state }) => {
+        if (state === "waiting") {
+          const shown = states.get(key);
+          return shown === undefined || !FolderItemState.guards.Refused(shown);
+        }
+        // It changed on the way, and is sent again once it is still.
+        return state === "sent" && job !== null && store.job(job, account)?.problem === "changed";
+      });
+
   /** Runs with a folder of whoever is signed in. Anyone else's reads as none. */
   const withFolder = <A, E>(key: number, use: (folder: FolderRow) => Effect.Effect<A, E>) =>
     Effect.flatMap(session.principal, (principal) => {
@@ -554,12 +573,20 @@ const make = Effect.gen(function* makeFolders() {
       Effect.gen(function* withFolders() {
         const principal = yield* session.principal;
         const { people } = yield* inbox.latest;
+        const busy = Option.isSome(principal) && isBusy(principal.value.id);
+        // An overnight run is over when nothing is left that goes on by itself.
+        const over = status.pace.overnight && Option.isSome(principal) && !busy;
+        if (over) {
+          yield* jobs.setOvernight(false);
+        }
         return {
           ...status,
+          busy,
           folders: Option.match(principal, {
             onNone: () => [],
             onSome: ({ id }) => store.folders(id).map(summary),
           }),
+          pace: over ? { ...status.pace, overnight: false } : status.pace,
           people: Option.getOrNull(people),
         };
       }),

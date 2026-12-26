@@ -34,12 +34,14 @@ import {
   syncLanding,
   writeFully,
 } from "./landing";
+import type { Mark } from "./lane";
 import { Live } from "./live";
+import { Pace } from "./pace";
 import { Session } from "./session";
 import { answered, Blocked, eachOf, retryQuickly, Stalled } from "./trouble";
 import { watched } from "./watched";
 
-/** Files at once for the whole engine, one connection each, as the web saves a folder. */
+/** As many as there are streams (pace.ts). */
 const FILES = 3;
 // How much a crash may cost: everything up to here is on the disk and in the row.
 const CHECKPOINT_BYTES = 64 * 1024 * 1024;
@@ -71,11 +73,11 @@ const verify = async (
 };
 
 const make = Effect.gen(function* makeDownloads() {
+  const { download: lane } = yield* Pace;
   const inbox = yield* Inbox;
   const live = yield* Live;
   const session = yield* Session;
   const store = yield* JobStore;
-  const streams = yield* Semaphore.make(FILES);
   // One copy at a time, so big files don't fight over the disk.
   const copying = yield* Semaphore.make(1);
   // Saved files that turned out to be changed or gone. A job that waits looks
@@ -115,6 +117,7 @@ const make = Effect.gen(function* makeDownloads() {
     file: DownloadFile,
     handle: FileHandle,
     folder: string,
+    mark: Mark,
   ) {
     const [signed] = yield* Effect.all([sign(file), tellStarted(file)], {
       concurrency: "unbounded",
@@ -130,6 +133,7 @@ const make = Effect.gen(function* makeDownloads() {
       store.setBytes(file, upTo);
       live.inFlight(file.job, safe - upTo);
       live.confirmed(file.job, upTo - safe);
+      lane.confirmed(mark, upTo - safe);
       safe = upTo;
       safeAt = Date.now();
     };
@@ -179,6 +183,11 @@ const make = Effect.gen(function* makeDownloads() {
         const { value } = chunk;
         if (at + value.byteLength > file.size) {
           throw new Stalled({ reason: "refused" });
+        }
+        // Not reading on is what slows the sender down.
+        for (let left = value.byteLength; left > 0;) {
+          left -= await lane.take(left, signal);
+          beat();
         }
         await onDisk(file.path, async () => {
           await writeFully(handle, value, at);
@@ -375,6 +384,7 @@ const make = Effect.gen(function* makeDownloads() {
       }
       differing.add(`${file.id} ${path}`);
     }
+    live.wontCopy(file.job, file.size);
     return false;
   }, copying.withPermits(1));
 
@@ -383,6 +393,7 @@ const make = Effect.gen(function* makeDownloads() {
     Effect.fn("Downloads.file")(
       function* saveFile(stale: DownloadFile) {
         const file = current(stale);
+        const mark = lane.mark();
         if (yield* recover(file)) {
           store.setSaved(file);
           return;
@@ -407,7 +418,7 @@ const make = Effect.gen(function* makeDownloads() {
               yield* disk(file.path, async () => {
                 await checkSpace(folder, file.size - file.bytes, file.path);
               });
-              yield* receive(file, handle, folder);
+              yield* receive(file, handle, folder, mark);
             }
             live.show(file.job, JobState.cases.Checking.make({}));
             const result = yield* disk(file.path, async (signal) => {
@@ -424,9 +435,14 @@ const make = Effect.gen(function* makeDownloads() {
           }),
         );
         yield* landFile(file, temp);
+        // Checking takes its time as well, and the next file will need it again.
+        lane.confirmed(mark, 0);
         yield* moving(file.job);
       },
-      streams.withPermits(1),
+      (saving, stale) => {
+        const { bytes, job, size } = current(stale);
+        return lane.stream(job, size - bytes)(saving);
+      },
       retryQuickly,
     );
 
@@ -534,6 +550,10 @@ const make = Effect.gen(function* makeDownloads() {
           }),
         );
         const missing = pending.filter(({ id }) => !saved.has(id));
+        live.expectCopies(
+          job.key,
+          pending.reduce((total, { id, size }) => total + (saved.has(id) ? size : 0), 0),
+        );
         yield* disk(null, async () => {
           const found = await find();
           if (pending.some(({ bytes }) => bytes > 0) && (await isEmpty(found))) {

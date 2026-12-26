@@ -69,6 +69,9 @@ const Intents = Layer.effectDiscard(
       RemoveDestination: ({ path }) => cards.removeDestination(path),
       Reveal: ({ key }) => transfers.reveal(key),
       Send: transfers.send,
+      SetLimits: ({ change }) => transfers.setLimits(change),
+      SetNeededBy: ({ at, key }) => transfers.setNeededBy(key, at),
+      SetOvernight: ({ on }) => transfers.setOvernight(on),
       SetStartAtLogin: ({ enabled }) =>
         Effect.gen(function* changeStartAtLogin() {
           yield* setStartAtLogin(enabled);
@@ -96,6 +99,7 @@ const Main = Intents.pipe(
   Layer.provideMerge(
     View.layer({
       account: Account.cases.Checking.make({}),
+      busy: false,
       cards: {
         card: null,
         destinations: [],
@@ -107,6 +111,8 @@ const Main = Intents.pipe(
       folders: [],
       inbox: null,
       jobs: [],
+      onBattery: false,
+      pace: null,
       people: null,
       server: production ? null : host,
       startAtLogin: null,
